@@ -8,6 +8,10 @@ It builds on source from [amlyczz/dsh-agy-link](https://github.com/amlyczz/dsh-a
 
 English | [中文](README.zh.md)
 
+[![npm version](https://img.shields.io/npm/v/@yhan-sun/dsh-agy.svg)](https://www.npmjs.com/package/@yhan-sun/dsh-agy)
+[![awesome · DSH plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com/p/yhan-sun/dsh-agy/)
+[![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 - [Two transports](#two-transports)
 - [Requirements](#requirements)
 - [Install](#install)
@@ -42,21 +46,30 @@ Enable direct mode under **Settings → Antigravity**, then select an `Antigravi
 
 ## Install
 
-Install the published GitHub archive into the profile you use:
+Published on npm as **`@yhan-sun/dsh-agy`**. Install it into the profile you use:
 
 ```sh
-dsh plugin --profile desktop add 'https://codeload.github.com/yhan-sun/dsh-agy/tar.gz/refs/heads/main'
+dsh plugin --profile desktop add @yhan-sun/dsh-agy
 dsh plugin --profile desktop list
 ```
 
-Replace `desktop` with your actual profile (`web`, `desktop`, …). Replace `refs/heads/main` with a commit SHA to pin a specific build. The repository ships the built `dist/`, so the archive is directly installable.
+Replace `desktop` with your actual profile (`web`, `desktop`, …). Add `@0.7.0` to pin the version, or use `@yhan-sun/dsh-agy@latest`.
+
+From a source checkout without npm, the built `dist/` is committed, so the GitHub archive installs directly:
+
+```sh
+dsh plugin --profile desktop add 'https://codeload.github.com/yhan-sun/dsh-agy/tar.gz/refs/heads/main'
+```
+
+Replace `refs/heads/main` with a commit SHA to pin a specific build.
 
 Then restart the Host (for the Web profile, `dsh web`) and refresh the client.
 
-Two things to know:
+Three things to know:
 
-- **Plugin id collision.** This package keeps the upstream id `dsh-agy-link`. Remove or disable an existing `dsh-agy-link` (or `dsh-antigravity-auth`) in the same profile before installing; two copies of one id cannot both be active.
-- **Strict pnpm build policy.** DSH may flag a git-hosted dependency as an unapproved build even though this package has no `prepare` script. If that happens, add the exact package key from the error to the profile's `pnpm-workspace.yaml` under `allowBuilds` with the value `false` — that explicitly denies running build scripts — and retry. Runtime libraries such as `qrcode` are still installed by pnpm.
+- **Plugin id collision.** The npm package is `@yhan-sun/dsh-agy`, but the plugin keeps the upstream row id `agy-link` and the upstream project identity `dsh-agy-link` in its logs and routes. Remove or disable an existing `dsh-agy-link` (or `dsh-antigravity-auth`) in the same profile before installing; two copies of one id cannot both be active.
+- **Version lineage.** This is a fork of `amlyczz/dsh-agy-link`, based on upstream `0.6.15`. `0.7.0` is this fork's own first npm release, not a successor to upstream's later versions — see [LOCAL-FORK.md](LOCAL-FORK.md) for what it does and does not carry.
+- **Strict pnpm build policy (source installs only).** A git-hosted dependency can be flagged as an unapproved build even though this package has no `prepare` script. If that happens, add the exact package key from the error to the profile's `pnpm-workspace.yaml` under `allowBuilds` with the value `false` — that explicitly denies running build scripts — and retry. npm installs are prebuilt and skip this step.
 
 ## Quick start
 

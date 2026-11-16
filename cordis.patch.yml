@@ -1,9 +1,14 @@
-# dsh-agy-link bundle patch — inserts the antigravity (agy CLI) provider
+# @yhan-sun/dsh-agy bundle patch — inserts the antigravity (agy CLI) provider
 # plugin entry into the composition. Users install via:
-#   dsh plugin --profile web add dsh-agy-link
+#   dsh plugin --profile web add @yhan-sun/dsh-agy
+#
+# `name` must be the real package name: a row name resolves from the profile's
+# node_modules, so a bare alias would not find the module. The row `id` stays
+# `agy-link` (it is the stable identity, and changing it would orphan the
+# composition entry of an existing install).
 - insert:
     - id: agy-link
-      name: 'dsh-agy-link'
+      name: '@yhan-sun/dsh-agy'
       config:
         enabled: !!js "process.env.DSH_AGY_ENABLED ?? 'true'"
         agyBin: !!js "process.env.DSH_AGY_BIN ?? ''"

@@ -1,7 +1,6 @@
 {
-  "name": "dsh-agy-link",
-  "version": "0.6.15",
-  "private": true,
+  "name": "@yhan-sun/dsh-agy",
+  "version": "0.7.0",
   "description": "DSH plugin for Antigravity with AGY CLI and an optional experimental direct transport.",
   "type": "module",
   "license": "MIT",
@@ -141,10 +140,20 @@
     "icon.svg",
     "cordis.patch.yml",
     "README.md",
+    "README.zh.md",
     "LOCAL-FORK.md",
     "LICENSE",
     "CHANGELOG.md",
-    "docs"
+    "screenshots.json",
+    "docs/AUTH.md",
+    "docs/CONFIGURATION.md",
+    "docs/HEADLESS-PERMISSIONS.md",
+    "docs/KNOWN-GAPS.md",
+    "docs/SECURITY-NOTES.md",
+    "docs/adr-012-account-pool.md",
+    "docs/spec-account-pool.md",
+    "docs/account-pool-ui-preview.png",
+    "docs/thinking-zh-preview.png"
   ],
   "scripts": {
     "build": "tsdown",

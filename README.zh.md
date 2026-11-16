@@ -8,6 +8,10 @@
 
 [English](README.md) | 中文
 
+[![npm version](https://img.shields.io/npm/v/@yhan-sun/dsh-agy.svg)](https://www.npmjs.com/package/@yhan-sun/dsh-agy)
+[![awesome · DSH plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com/p/yhan-sun/dsh-agy/)
+[![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 - [两种传输方式](#两种传输方式)
 - [环境要求](#环境要求)
 - [安装](#安装)
@@ -42,21 +46,30 @@
 
 ## 安装
 
-安装到实际使用的 profile：
+已发布到 npm：**`@yhan-sun/dsh-agy`**。安装到实际使用的 profile：
 
 ```sh
-dsh plugin --profile desktop add 'https://codeload.github.com/yhan-sun/dsh-agy/tar.gz/refs/heads/main'
+dsh plugin --profile desktop add @yhan-sun/dsh-agy
 dsh plugin --profile desktop list
 ```
 
-把 `desktop` 换成你的 profile（`web`、`desktop` 等）；把 `refs/heads/main` 换成提交 SHA 可以钉住某个构建。仓库内已包含构建产物 `dist/`，源码归档可直接安装。
+把 `desktop` 换成你的 profile（`web`、`desktop` 等）；加 `@0.7.0` 可钉住版本。
+
+没有 npm 时，仓库内已包含构建产物 `dist/`，源码归档同样可以直接安装：
+
+```sh
+dsh plugin --profile desktop add 'https://codeload.github.com/yhan-sun/dsh-agy/tar.gz/refs/heads/main'
+```
+
+把 `refs/heads/main` 换成提交 SHA 可以钉住某个构建。
 
 随后重启 Host（Web profile 即 `dsh web`）并刷新客户端。
 
-两点需要注意：
+三点需要注意：
 
-- **插件 ID 冲突。** 本包沿用上游 ID `dsh-agy-link`。安装前请在同一 profile 中移除或停用已有的 `dsh-agy-link`（以及 `dsh-antigravity-auth`）；同一 ID 不能同时启用两份。
-- **严格的 pnpm 构建策略。** DSH 可能把 git 来源依赖判定为未授权构建，即使本包没有 `prepare` 脚本。出现该错误时，把错误里给出的确切包名写入 profile 的 `pnpm-workspace.yaml` 中 `allowBuilds`，值设为 `false`（即明确禁止运行构建脚本），再重试。`qrcode` 等运行时依赖仍由 pnpm 正常安装。
+- **插件 ID 冲突。** npm 包名是 `@yhan-sun/dsh-agy`，但插件沿用上游的行 ID `agy-link` 与上游项目标识 `dsh-agy-link`（用于日志与路由）。安装前请在同一 profile 中移除或停用已有的 `dsh-agy-link`（以及 `dsh-antigravity-auth`）；同一 ID 不能同时启用两份。
+- **版本谱系。** 本项目基于 `amlyczz/dsh-agy-link` 的 `0.6.15`。`0.7.0` 是本副本自己的首个 npm 发行版，并不是上游后续版本的继承者——具体带了什么、没带什么见 [LOCAL-FORK.md](LOCAL-FORK.md)。
+- **严格的 pnpm 构建策略（仅源码安装）。** DSH 可能把 git 来源依赖判定为未授权构建，即使本包没有 `prepare` 脚本。出现该错误时，把错误里给出的确切包名写入 profile 的 `pnpm-workspace.yaml` 中 `allowBuilds`，值设为 `false`（即明确禁止运行构建脚本），再重试。npm 安装的是预构建产物，不需要这一步。
 
 ## 快速开始
 

@@ -1,6 +1,6 @@
 # 本地 DSH agy 桥接版
 
-本目录基于 [amlyczz/dsh-agy-link](https://github.com/amlyczz/dsh-agy-link) 提交 `2e2c4ee4f2c1e9d24e5602da3548a8ff44dc7a93` 的 MIT 代码，保留上游 [LICENSE](LICENSE)。插件名与上游相同，不能和上游版本同时安装在同一 profile；本地包标记为 private，防止误发布。
+本目录基于 [amlyczz/dsh-agy-link](https://github.com/amlyczz/dsh-agy-link) 提交 `2e2c4ee4f2c1e9d24e5602da3548a8ff44dc7a93` 的 MIT 代码，保留上游 [LICENSE](LICENSE)。行 ID `agy-link` 与内部标识 `dsh-agy-link` 沿用上游，因此不能和上游版本同时安装在同一 profile。本副本以 `@yhan-sun/dsh-agy` 名义发布到 npm（首个版本 `0.7.0`，基于上游 `0.6.15`），与上游 npm 包 `dsh-agy-link` 是两个不同的包。
 
 - 默认账号模式为手动。可在 DSH 设置中主动切换到顺次或轮询；手动模式下账号耗尽、禁用或登录失效不会自动转到另一账号。
 - 默认 agy 权限模式为 `accept-edits`，会自动接受文件编辑，其他需要许可的工具在无头模式可能被拒绝。可在设置中明确切换计划、接受文件编辑或跳过权限检查；也可使用 `DSH_AGY_MODE` 配置。跳过权限检查不是 DSH 审批的替代品。

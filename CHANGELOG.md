@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased (this fork)
+## 0.7.0 (2026-11-16)
 
-Everything below is fork-local work on top of upstream `0.6.15`; it is not a released version and does not change the package version.
+The first npm release of this fork, published as **`@yhan-sun/dsh-agy`**. It is based on upstream `amlyczz/dsh-agy-link` `0.6.15` and is **not** a successor to upstream's later releases; upstream changes made after `0.6.15` are not included. The plugin keeps the row id `agy-link` and the internal project identity `dsh-agy-link`, so an installed copy of the two cannot coexist in one profile.
 
 ### English
 
