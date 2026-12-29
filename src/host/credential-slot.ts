@@ -36,7 +36,7 @@
 //     carries THAT account's refresh token. Otherwise nothing is written.
 //   * A secondary whose credential has been clobbered by another account's is
 //     detected and refused, so it can never silently spend the primary's quota.
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { writeFileAtomicSync } from '../common/atomic-write.ts'
 import { dirname, join } from 'node:path'
 import { EventEmitter } from 'node:events'
@@ -418,7 +418,13 @@ export async function acquireCrossProcessSlotLock(
           isStale = true
         }
       } catch {
-        isStale = true
+        // An in-flight wx creator may briefly leave an empty file before write()
+        // completes; only treat an unreadable lock as stale after a short grace.
+        try {
+          isStale = Date.now() - statSync(lockFile).mtimeMs > 2_000
+        } catch {
+          isStale = false
+        }
       }
 
       if (isStale) {

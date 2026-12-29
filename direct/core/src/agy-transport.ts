@@ -503,6 +503,13 @@ function buildResponseStream(
 ): ReadableStream<Uint8Array> {
   if (!head.chunked && head.contentLength === 0) {
     socket.destroy()
+    if (signal?.aborted) {
+      return new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.error(new DOMException('The operation was aborted', 'AbortError'))
+        },
+      })
+    }
     return new ReadableStream<Uint8Array>({
       start(controller) {
         controller.close()
@@ -529,6 +536,7 @@ function buildResponseStream(
   // Idle-read watchdog: if no body bytes arrive within idleTimeoutMs, destroy
   // the socket so a hung/stalled response can't hold the connection forever.
   let idleTimer: ReturnType<typeof setTimeout> | undefined
+  let cleaned = false
   const clearIdle = () => {
     if (idleTimer) {
       clearTimeout(idleTimer)
@@ -536,7 +544,7 @@ function buildResponseStream(
     }
   }
   const armIdle = () => {
-    if (!idleTimeoutMs || idleTimeoutMs <= 0) return
+    if (cleaned || !idleTimeoutMs || idleTimeoutMs <= 0) return
     clearIdle()
     idleTimer = setTimeout(() => {
       onDebug?.(
@@ -556,6 +564,8 @@ function buildResponseStream(
   const abort = () =>
     socket.destroy(new DOMException('The operation was aborted', 'AbortError'))
   const cleanup = () => {
+    if (cleaned) return
+    cleaned = true
     clearIdle()
     socket.off('data', armIdle)
     signal?.removeEventListener('abort', abort)
@@ -568,15 +578,23 @@ function buildResponseStream(
 
   // pipeline() forwards errors across every upstream stage (socket, source,
   // chunk/length decoder, gunzip) so socket.destroy(err) never crashes Node
-  // with an unhandled 'error' event.
+  // with an unhandled 'error' event. On HTTP/1.1 keep-alive responses, the
+  // decoder pushes null (end) while the socket stays open, so clean up timers,
+  // listeners, and the underlying socket explicitly on body end as well.
+  let bodyEnded = false
   const pipeDone = (err?: NodeJS.ErrnoException | null) => {
     cleanup()
-    if (err && !responseBody.destroyed) {
+    if (err && !bodyEnded && !responseBody.destroyed) {
       responseBody.destroy(err)
     }
     socket.destroy()
   }
   ;(pipeline as unknown as (...args: unknown[]) => void)(...stages, pipeDone)
+  responseBody.once('end', () => {
+    bodyEnded = true
+    cleanup()
+    setImmediate(() => socket.destroy())
+  })
   responseBody.once('close', cleanup)
   return Readable.toWeb(responseBody) as unknown as ReadableStream<Uint8Array>
 }

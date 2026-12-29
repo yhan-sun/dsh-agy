@@ -1748,18 +1748,13 @@ export class AccountManager {
     }
     this.savePending = true
     this.saveTimeout = setTimeout(() => {
-      if (this.saveInFlight) {
-        // Chain behind the active write instead of launching concurrent saves.
-        this.saveInFlight = this.saveInFlight
-          .then(() => this.executeSave())
-          .finally(() => {
-            this.saveInFlight = null
-          })
-        return
-      }
-      this.saveInFlight = this.executeSave().finally(() => {
-        this.saveInFlight = null
+      const next = (this.saveInFlight
+        ? this.saveInFlight.then(() => this.executeSave())
+        : this.executeSave()
+      ).finally(() => {
+        if (this.saveInFlight === next) this.saveInFlight = null
       })
+      this.saveInFlight = next
     }, 1000)
     this.saveTimeout.unref?.()
   }

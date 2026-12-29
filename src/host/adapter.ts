@@ -1021,6 +1021,8 @@ export class AgyAdapter extends LlmAdapter {
    */
   private readonly nonAccountRetryBudget = new Map<string, { count: number; firstAt: number }>()
   private static readonly NON_ACCOUNT_RETRY_MAX = 3
+  /** Must exceed generationIdleMs (15m+) so consecutive timeouts cannot reset the retry counter. */
+  private static readonly NON_ACCOUNT_RETRY_WINDOW_MS = 60 * 60_000
   private readonly deps: AgyAdapterDeps
 
   constructor(deps: AgyAdapterDeps) {
@@ -1134,7 +1136,7 @@ export class AgyAdapter extends LlmAdapter {
     if (!retryable) return false
     const now = Date.now()
     const prev = this.nonAccountRetryBudget.get(sessionKey)
-    const fresh = prev === undefined || now - prev.firstAt > AgyAdapter.FAILOVER_WINDOW_MS
+    const fresh = prev === undefined || now - prev.firstAt > AgyAdapter.NON_ACCOUNT_RETRY_WINDOW_MS
     const count = fresh ? 0 : prev.count
     if (count >= AgyAdapter.NON_ACCOUNT_RETRY_MAX) return false
     this.nonAccountRetryBudget.set(sessionKey, { count: count + 1, firstAt: fresh ? now : prev.firstAt })
@@ -2271,6 +2273,7 @@ export class AgyAdapter extends LlmAdapter {
     const activeSubagentKeys = new Set<string>()
     let asyncWorkDispatched = false
     const runLogOffsets = new Map<string, number>()
+    const boundRunLogs = new Set<string>()
     const longToolIdleMinutes = cfg.longToolIdleMinutes > 0 ? cfg.longToolIdleMinutes : 0
     const printTimeoutMinutes = Math.max(
       longToolIdleMinutes > 0 ? longToolIdleMinutes : 240,
@@ -2342,7 +2345,7 @@ export class AgyAdapter extends LlmAdapter {
         // loadCodeAssist / fetchAvailableModels keepalives) so a hung SSE
         // stream still fails at generationIdleMs.
         if (openToolKeys.size === 0 && activeSubagentKeys.size === 0 && asyncWorkDispatched) {
-          if (hasFreshAgyModelActivity(runLogHome, runLogsBefore, runLogOffsets)) {
+          if (hasFreshAgyModelActivity(runLogHome, runLogsBefore, runLogOffsets, boundRunLogs)) {
             lastOutputAt = Date.now()
             runningProc?.noteActivity(currentIdleBudgetMs)
             const budgetMins = Math.max(1, Math.round(currentIdleBudgetMs / 60_000))
@@ -2782,6 +2785,12 @@ export class AgyAdapter extends LlmAdapter {
       const handleLine = (line: string) => {
         for (const ev of parser.feed(line + '\n')) {
           if (ev.kind !== 'garbage') {
+            if (!sawAnyEvent) {
+              // Pin this run's cli-*.log file(s) at first event so logs spawned
+              // later by concurrent sessions on the same account cannot keep a
+              // hung run alive.
+              hasFreshAgyModelActivity(runLogHome, runLogsBefore, runLogOffsets, boundRunLogs)
+            }
             sawAnyEvent = true
             // First event = agy resolved its credential; give the machine-wide
             // slot back so other accounts' sessions can run concurrently.
@@ -3067,6 +3076,7 @@ export class AgyAdapter extends LlmAdapter {
           failure.retryAfterMs = networkRetryDelayMs(this.noteNetworkFailure(sessionKey))
         } else {
           this.clearNetworkStreak(sessionKey)
+          if (sessionKey !== '') this.nonAccountRetryBudget.delete(sessionKey)
         }
       }
       rec.settle(failure)

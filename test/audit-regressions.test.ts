@@ -173,6 +173,7 @@ test('startAgyProcess delivers trailing stdout line without newline on Windows',
     bin: process.execPath,
     args: ['-e', "process.stdout.write('tail-no-nl')"],
     timeoutMs: 5000,
+    preemptAutoUpdate: false,
     onLine: (l) => lines.push(l),
   })
   const outcome = await proc.outcome

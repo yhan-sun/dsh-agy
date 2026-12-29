@@ -98,12 +98,21 @@ export function hasFreshAgyModelActivity(
   homeDir: string,
   before: ReadonlySet<string>,
   offsets: Map<string, number>,
+  boundLogs?: Set<string>,
 ): boolean {
   const dir = agyLogDir(homeDir)
   let names: string[]
   try {
     if (!existsSync(dir)) return false
-    names = readdirSync(dir).filter((f) => f.startsWith('cli-') && f.endsWith('.log') && !before.has(f))
+    const candidates = readdirSync(dir).filter((f) => f.startsWith('cli-') && f.endsWith('.log') && !before.has(f))
+    if (boundLogs !== undefined && boundLogs.size > 0) {
+      names = candidates.filter((f) => boundLogs.has(f))
+    } else {
+      names = candidates
+      if (boundLogs !== undefined && candidates.length > 0) {
+        for (const c of candidates) boundLogs.add(c)
+      }
+    }
   } catch {
     return false
   }

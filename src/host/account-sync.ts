@@ -245,7 +245,9 @@ export function removeAccountUnified(
     (a) => a.id !== accountId && (!target?.email || !a.email || a.email.toLowerCase() !== target.email.toLowerCase()),
   )
   if (directData.accounts.length !== initialLen) {
-    if (directData.activeId === accountId) {
+    const activeStillPresent = directData.activeId !== undefined
+      && directData.accounts.some((a) => a.id === directData.activeId)
+    if (!activeStillPresent) {
       directData.activeId = directData.accounts[0]?.id
       const next = directData.accounts[0]
       if (directData.activeId && next) {

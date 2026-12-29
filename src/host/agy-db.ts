@@ -98,6 +98,7 @@ interface AgyDbData {
 const TOOL_STEP_TYPES = new Set([5, 7, 8, 9, 17, 21, 33, 101, 132, 138, 139])
 
 const MAX_CACHE_AGE_MS = 300_000 // 5 minutes
+const MAX_CACHED_CONVS = 32
 const caches = new Map<string, { data: AgyDbCache; cachedAt: number }>()
 const loadInFlights = new Map<string, Promise<void>>()
 
@@ -358,10 +359,16 @@ async function loadAgyDbData(conversationId: string, accountHome?: string): Prom
     const sql = `SELECT idx, step_type, hex(step_payload) AS payload_hex FROM steps WHERE (step_type IN (5,7,8,9,14,15,17,21,33,101,132,138,139)) AND length(step_payload) > 20`
     let lines: string[] | null = null
     let lastErr: unknown = null
+    let nodeSqliteUnavailable = false
     try {
       lines = await queryViaNodeSqlite(dbPath, sql)
     } catch (err) {
       lastErr = err
+      const errCode = (err as { code?: string } | null)?.code
+      nodeSqliteUnavailable = nodeSqliteQuery === null
+        || errCode === 'ERR_UNKNOWN_BUILTIN_MODULE'
+        || errCode === 'MODULE_NOT_FOUND'
+        || (err instanceof Error && /no node:sqlite|disabled|not available/i.test(err.message))
       try {
         const { stdout } = await execFileAsync('sqlite3', [
           '-cmd', '.timeout 2000',
@@ -375,7 +382,10 @@ async function loadAgyDbData(conversationId: string, accountHome?: string): Prom
         })
         lines = stdout.split('\n')
       } catch (cliErr) {
-        lastErr = cliErr
+        // Only surface sqlite3's ENOENT when node:sqlite itself is unavailable;
+        // otherwise keep node:sqlite's transient error so a missing CLI cannot
+        // poison the host with a 5-minute blackout.
+        if (nodeSqliteUnavailable) lastErr = cliErr
         lines = null
       }
     }
@@ -583,6 +593,7 @@ async function loadCached(conversationId: string, accountHome?: string): Promise
     if (lastFailureAt !== prevFailureAt && lastFailureAt !== 0 && caches.has(key)) {
       return
     }
+    caches.delete(key)
     caches.set(key, {
       data: {
         conversationId,
@@ -593,6 +604,11 @@ async function loadCached(conversationId: string, accountHome?: string): Promise
       },
       cachedAt: now,
     })
+    while (caches.size > MAX_CACHED_CONVS) {
+      const oldestKey = caches.keys().next().value
+      if (oldestKey === undefined) break
+      caches.delete(oldestKey)
+    }
   })()
   loadInFlights.set(key, promise)
   try {
