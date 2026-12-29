@@ -44,7 +44,7 @@ export function redactProxyUrl(url: string): string {
 export function redactLine(line: string): string {
   let out = line
   out = out.replace(/https:\/\/accounts\.google\.com\/\S+/g, '<auth-url-redacted>')
-  out = out.replace(/\b[0-9]{4,}\//g, '4/<code-redacted>')
+  out = out.replace(/\b4\/[A-Za-z0-9._-]{10,}\b/g, '4/<code-redacted>')
   out = out.replace(/ya29\.[A-Za-z0-9._-]+/g, '<oauth-token-redacted>')
   out = out.replace(/Bearer\s+\S+/gi, 'Bearer <redacted>')
   // Google OAuth refresh tokens ("1//0…") and AIza API keys did not match any
@@ -85,6 +85,9 @@ export function writeDoctorReport(deps: DoctorDeps): string {
   const cfgDump: Record<string, unknown> = { ...cfg, extraArgs: cfg.extraArgs.length }
   if (typeof cfgDump.proxyUrl === 'string' && cfgDump.proxyUrl !== '') {
     cfgDump.proxyUrl = redactProxyUrl(cfgDump.proxyUrl as string)
+  }
+  if (typeof cfgDump.directProxyUrl === 'string' && cfgDump.directProxyUrl !== '') {
+    cfgDump.directProxyUrl = redactProxyUrl(cfgDump.directProxyUrl as string)
   }
   lines.push('- plugin config: ' + JSON.stringify(cfgDump))
   lines.push('- catalog: ' + cat.source + ' — ' + cat.models.length + ' models' + (cat.lastError === undefined ? '' : ' — error: ' + cat.lastError))

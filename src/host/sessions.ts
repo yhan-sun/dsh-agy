@@ -41,7 +41,10 @@ export class SessionStore {
   /** Keys deleted by THIS process since the last persist. */
   private readonly removed = new Set<string>();
 
-  constructor(private readonly file: string) {
+  private readonly file: string
+
+  constructor(file: string) {
+    this.file = file
     this.load();
   }
 
@@ -123,7 +126,7 @@ export class SessionStore {
   private persist(): void {
     try {
       mkdirSync(dirname(this.file), { recursive: true });
-      let merged: Record<string, SessionBinding> = {};
+      let merged: Record<string, SessionBinding> = { ...this.data };
       if (this.dirty.size > 0 || this.removed.size > 0) {
         try {
           if (existsSync(this.file)) {

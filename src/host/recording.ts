@@ -50,6 +50,7 @@ export class RunRecording {
   private settled = false
   private failure: RecordingFailure | null = null
   private resultConversationId: string | null = null
+  private sawResult = false
   private lastStepUsageRaw: RawUsage | null = null
   /**
    * Per-step generation timing for token-speed statistics: stepKey ->
@@ -95,7 +96,10 @@ export class RunRecording {
     this.events.push(ev)
     const now = Date.now()
     this.eventTimes.push(now)
-    if (ev.kind === 'result') this.resultConversationId = ev.conversationId ?? null
+    if (ev.kind === 'result') {
+      this.sawResult = true
+      this.resultConversationId = ev.conversationId ?? null
+    }
     if (ev.kind === 'init' && typeof ev.conversationId === 'string' && ev.conversationId !== '') {
       // init can carry the conversation id before the result envelope; prefer
       // the earliest known id so continuation spans can resolve the agy DB.
@@ -134,6 +138,7 @@ export class RunRecording {
     generatingMs: number
   } {
     let tokens = 0
+    let measuredTokens = 0
     let ms = 0
     let steps = 0
     let lastTps: number | null = null
@@ -141,6 +146,7 @@ export class RunRecording {
       tokens += s.outputTokens
       const windowMs = s.lastAt - s.startedAt
       if (s.outputTokens > 0 && windowMs >= 500) {
+        measuredTokens += s.outputTokens
         ms += windowMs
         steps++
       }
@@ -153,12 +159,12 @@ export class RunRecording {
       if (s === undefined) continue
       if (s.outputTokens > 0 && s.lastAt - s.startedAt >= 500) {
         lastTps = s.outputTokens / ((s.lastAt - s.startedAt) / 1000)
+        break
       }
-      break
     }
     return {
       lastTps,
-      avgTps: ms > 0 ? tokens / (ms / 1000) : null,
+      avgTps: ms > 0 ? measuredTokens / (ms / 1000) : null,
       outputTokens: tokens,
       measuredSteps: steps,
       generatingMs: ms,
@@ -217,7 +223,7 @@ export class RunRecording {
 
   /** Whether a result event (ok or error-with-response) was recorded. */
   get hasResult(): boolean {
-    return this.resultConversationId !== null || this.events.some((e) => e.kind === 'result')
+    return this.sawResult
   }
 
   /** The last result envelope's finish-relevant projection, when one arrived. */

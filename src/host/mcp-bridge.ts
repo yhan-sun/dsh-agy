@@ -327,7 +327,10 @@ export function startMcpBridge(opts: {
         token,
         url: 'http://127.0.0.1:' + port,
         port,
-        close: () => new Promise<void>((done) => server.close(() => done())),
+        close: () => new Promise<void>((done) => {
+          server.closeAllConnections?.()
+          server.close(() => done())
+        }),
       })
     })
   })

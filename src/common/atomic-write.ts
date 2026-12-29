@@ -16,12 +16,43 @@ export function atomicTmpPath(file: string): string {
   return file + '.' + process.pid + '.' + (seq++).toString(36) + '.' + rand + '.tmp'
 }
 
-/** Write `data` to `file` atomically; on any failure remove the temp file. */
-export function writeFileAtomicSync(file: string, data: string): void {
+const RETRY_DELAYS_MS = [5, 15, 40, 100]
+const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4))
+
+function sleepSync(ms: number): void {
+  try {
+    Atomics.wait(SLEEP_BUF, 0, 0, ms)
+  } catch {
+    const end = Date.now() + ms
+    while (Date.now() < end) { /* fallback */ }
+  }
+}
+
+function isRetryableRenameError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | null)?.code
+  return code === 'EPERM' || code === 'EBUSY' || code === 'EACCES'
+}
+
+/** Write `data` to `file` atomically; retries transient Windows rename locks. */
+export function writeFileAtomicSync(file: string, data: string, mode?: number): void {
   const tmp = atomicTmpPath(file)
   try {
-    writeFileSync(tmp, data, 'utf8')
-    renameSync(tmp, file)
+    writeFileSync(tmp, data, mode !== undefined ? { encoding: 'utf8', mode } : 'utf8')
+    let lastErr: unknown
+    for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
+      try {
+        renameSync(tmp, file)
+        return
+      } catch (err) {
+        lastErr = err
+        if (attempt < RETRY_DELAYS_MS.length && isRetryableRenameError(err)) {
+          sleepSync(RETRY_DELAYS_MS[attempt]!)
+          continue
+        }
+        throw err
+      }
+    }
+    throw lastErr
   } catch (err) {
     try {
       if (existsSync(tmp)) unlinkSync(tmp)

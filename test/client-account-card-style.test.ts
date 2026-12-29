@@ -108,7 +108,7 @@ test('dropdowns wear the DSH control skin instead of the native menulist', () =>
 test('account cards keep comfortable, readable density', () => {
   // Reverting the 0.6.4 compaction: cards were 10px 14px with an 8px gap.
   assert.ok(source.includes("padding: '14px 16px'"), 'card padding is back to the roomy value')
-  assert.match(source, /\.agy-pool > \.agy-account-card \{\n\tmargin-bottom: 0 !important;/, 'the pool owns card spacing through one gap')
+  assert.match(source, /\.agy-pool > \.agy-account-card \{\r?\n\tmargin-bottom: 0 !important;/, 'the pool owns card spacing through one gap')
 })
 
 test('quota rows keep percent and reset countdown on one line', () => {

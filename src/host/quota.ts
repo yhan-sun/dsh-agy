@@ -7,7 +7,8 @@
 // wrong client pair makes Google return invalid_client and surfaces as
 // "API key is invalid" in the UI. Quota refresh degrades silently to
 // "unavailable" when credentials cannot be sourced.
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { writeFileAtomicSync } from '../common/atomic-write.ts'
 import { execFile } from 'node:child_process'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -474,7 +475,7 @@ export async function readMacKeychainToken(): Promise<StoredToken | null> {
 export async function readWindowsCredentialToken(): Promise<StoredToken | null> {
   if (process.platform !== 'win32') return null
   try {
-    const raw = readWindowsCredentialRaw('gemini:antigravity')
+    const raw = readWindowsCredentialRaw('gemini:antigravity', 0)
     if (!raw) return null
     return parseGoKeyringPayload(raw)
   } catch {
@@ -487,29 +488,34 @@ export class QuotaService {
   /** accountId -> in-flight getValidAccessToken attempt (dedup). */
   private readonly tokenRefreshInFlight = new Map<string, Promise<string | null>>()
 
+  private readonly pool: AccountPoolManager
+  private readonly globalProxy: () => string
+  private readonly agyVersion: () => string | null
+  private readonly cliDeps: {
+    bin?: () => string | null
+    preemptAutoUpdate?: () => boolean
+    viaCli?: () => boolean
+  }
+
   /**
    * @param globalProxy resolves the plugin-wide proxy URL; used when the
    * account has no dedicated proxyUrl. Injected so tests stay network-free.
    */
   constructor(
-    private readonly pool: AccountPoolManager,
-    private readonly globalProxy: () => string = () => '',
-    /**
-     * Resolves the installed agy version for the quota/model User-Agent.
-     * Injected because the version probe lives in the plugin entry point.
-     */
-    private readonly agyVersion: () => string | null = () => null,
-    /**
-     * Optional CLI quota source (`agy -p /usage`). Primary quota source:
-     * 100% official binary, real TLS fingerprint, native token refresh by agy Go runtime.
-     * REST endpoints serve as secondary fallback when CLI is unavailable.
-     */
-    private readonly cliDeps: {
+    pool: AccountPoolManager,
+    globalProxy: () => string = () => '',
+    agyVersion: () => string | null = () => null,
+    cliDeps: {
       bin?: () => string | null
       preemptAutoUpdate?: () => boolean
       viaCli?: () => boolean
     } = {},
-  ) {}
+  ) {
+    this.pool = pool
+    this.globalProxy = globalProxy
+    this.agyVersion = agyVersion
+    this.cliDeps = cliDeps
+  }
 
   /**
    * One `agy -p /usage` spawn, mapped onto pool families.
@@ -722,7 +728,7 @@ export class QuotaService {
         auth_method: typeof existing.auth_method === 'string' ? existing.auth_method : 'consumer',
       }
       // Keep their shape-preserving write, but hold main's 0600 hardening.
-      writeFileSync(file, JSON.stringify(doc), { encoding: 'utf8', mode: 0o600 })
+      writeFileAtomicSync(file, JSON.stringify(doc), 0o600)
     } catch {
       // Best-effort
     }
@@ -1279,11 +1285,14 @@ export class QuotaService {
               updatedAt: now,
             }
           } else {
-            familyQuotas[fam] = pickFamilyQuota(
+            const picked = pickFamilyQuota(
               account.quotas[fam],
               { remainingFraction: remaining, resetTime, updatedAt: now },
               summaryGroups.length > 0,
             )
+            familyQuotas[fam] = picked === account.quotas[fam]
+              ? { ...picked, ...(picked.models ? { models: [...picked.models] } : {}) }
+              : picked
           }
         } else {
           // Window-aware merge. `quotaInfo` carries no window label, so the

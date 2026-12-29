@@ -64,7 +64,10 @@ export class AntigravitySearchProvider implements WebSearchProvider {
   private readonly enabled: () => boolean
   private readonly transport: PrivateTransport
 
-  constructor(private readonly options: AntigravitySearchProviderOptions) {
+  private readonly options: AntigravitySearchProviderOptions
+
+  constructor(options: AntigravitySearchProviderOptions) {
+    this.options = options
     this.enabled = options.enabled ?? (() => options.settings?.().enabled ?? true)
     this.transport = options.transport ?? createPrivateTransport()
   }

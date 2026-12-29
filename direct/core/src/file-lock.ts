@@ -221,6 +221,7 @@ export async function acquireFencedFileLock(
   // Outer loop: each iteration represents one full attempt to acquire
   // (fresh OR after eviction). We may need to retry if the contender
   // creates a new lock between our unlink and our re-acquire.
+  let unlinkRetries = 0
   for (;;) {
     const firstTry = await tryAcquire(now() + options.ttlMs)
     if (firstTry) return firstTry
@@ -323,6 +324,10 @@ export async function acquireFencedFileLock(
       const code = (err as NodeJS.ErrnoException).code
       if (code !== 'ENOENT') {
         await rmEvictingDir(evictingPath)
+        if (code === 'EPERM' || code === 'EBUSY') {
+          if (++unlinkRetries >= MARKER_CLAIM_MAX_ATTEMPTS) return null
+          await sleep(MARKER_CLAIM_BACKOFF_MS)
+        }
         continue
       }
     }

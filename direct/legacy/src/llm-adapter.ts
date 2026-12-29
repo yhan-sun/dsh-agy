@@ -138,8 +138,11 @@ export class AntigravityAdapter extends LlmAdapter {
   private catalogFailureCode: string | undefined
   private catalogView: AntigravityModelCatalogView
 
-  constructor(private readonly adapterOptions: AntigravityAdapterOptions) {
+  private readonly adapterOptions: AntigravityAdapterOptions
+
+  constructor(adapterOptions: AntigravityAdapterOptions) {
     super()
+    this.adapterOptions = adapterOptions
     this.transport = adapterOptions.transport ?? createPrivateTransport(
       adapterOptions.responseHeaderTimeoutMs === undefined ? {} : { responseHeaderTimeoutMs: adapterOptions.responseHeaderTimeoutMs },
     )

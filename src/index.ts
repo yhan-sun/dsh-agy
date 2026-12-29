@@ -75,7 +75,10 @@ function resolveAssetDir(): string {
 class Semaphore {
   private active = 0
   private queue: Array<() => void> = []
-  constructor(private readonly max: () => number) {}
+  private readonly max: () => number
+  constructor(max: () => number) {
+    this.max = max
+  }
   async acquire(signal?: AbortSignal): Promise<() => void> {
     if (signal?.aborted) throw new Error('aborted before semaphore acquisition')
     const limit = this.max()
@@ -1243,13 +1246,14 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
         }
         const body = await readBody(req)
         const id = typeof body.id === 'string' ? body.id : ''
-        if (pool.setPrimaryAccount(id)) {
+        const ok = pool.setPrimaryAccount(id)
+        if (ok) {
           // Same contract as /pool/set-active: switching the primary changes
           // the effective account and its model catalog / Argon visibility.
           notifyPicker()
           void catalog.forceRefreshAndNotify(id).catch(() => undefined)
         }
-        sendJson(res as RawRes, 200, { ok: true, pool: pool.getPoolData() })
+        sendJson(res as RawRes, ok ? 200 : 400, { ok, pool: pool.getPoolData() })
       })()
     }})
     reg({ kind: 'exact', path: '/plugins/agy-link/pool/mode', handler: (req, res) => {
@@ -1377,14 +1381,15 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
         }
         const body = await readBody(req)
         const ids = Array.isArray(body.ids) ? (body.ids as unknown[]).filter((x): x is string => typeof x === 'string') : []
-        if (pool.reorderAccounts(ids)) {
+        const ok = pool.reorderAccounts(ids)
+        if (ok) {
           // Reordering clears the sticky active pointers, so the effective
           // account may change; refresh it and re-announce the model list.
           const activeId = pool.getActiveAccountId('google')
           notifyPicker()
           if (activeId) void catalog.forceRefreshAndNotify(activeId).catch(() => undefined)
         }
-        sendJson(res as RawRes, 200, { ok: true, pool: pool.getPoolData() })
+        sendJson(res as RawRes, ok ? 200 : 400, { ok, pool: pool.getPoolData() })
       })()
     }})
     reg({ kind: 'exact', path: '/plugins/agy-link/config', handler: (req, res) => {
@@ -1591,7 +1596,11 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
     const webServer = sub.get('webServer') as WebServerLike | undefined
     if (!webServer) return
     webServerPort.current = (webServer as { port?: number }).port
-    return registerRoutes(webServer)
+    const disposeRoutes = registerRoutes(webServer)
+    return () => {
+      webServerPort.current = undefined
+      if (typeof disposeRoutes === 'function') disposeRoutes()
+    }
   })
 
   // ---- v0.2: media TTL sweep + optional MCP reverse bridge ----
@@ -1728,8 +1737,14 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
       bridgeDisposed = true
       auth.dispose()
       void poolAuth.cancel()
-      if (askToolDispose.current !== null) askToolDispose.current()
-      if (mirrorToolDispose.current !== null) mirrorToolDispose.current()
+      if (askToolDispose.current !== null) {
+        askToolDispose.current()
+        askToolDispose.current = null
+      }
+      if (mirrorToolDispose.current !== null) {
+        mirrorToolDispose.current()
+        mirrorToolDispose.current = null
+      }
       for (const undo of bridgeState.restores) undo()
       void bridgeState.bridge?.close()
       // A pre-warmed agy process must never outlive the plugin that started it.

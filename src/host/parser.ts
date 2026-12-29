@@ -155,7 +155,7 @@ export function classifyEvent(obj: unknown, seq: number): AgyEvent | undefined {
     const toolInfo = stepKind === 'tool' ? extractTool(src) : undefined
     const delta = extractTextDelta(src)
     const text = delta !== undefined ? delta : extractText(src)
-    const stateV = pick(src, ['state'])
+    const stateV = pick(src, ['state', 'status', 'step_state', 'stepState'])
     if (stateV === 'ERROR' && toolInfo && !toolInfo.error) {
       toolInfo.error = 'tool execution failed'
     }

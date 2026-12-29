@@ -13,7 +13,7 @@
 // healthy accounts during one afternoon of proxy jitter (2026-10-16). The log
 // is the only per-run signal that separates the two — see
 // `looksLikeAuthVerificationJitter` in common/types.ts for the marker set.
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -55,7 +55,13 @@ export function readAgyRunLogText(homeDir: string, before: ReadonlySet<string>):
     if (!existsSync(dir)) return ''
     names = readdirSync(dir)
       .filter((f) => f.startsWith('cli-') && f.endsWith('.log') && !before.has(f))
-      .map((f) => ({ f, m: statSync(join(dir, f)).mtimeMs }))
+      .flatMap((f) => {
+        try {
+          return [{ f, m: statSync(join(dir, f)).mtimeMs }]
+        } catch {
+          return []
+        }
+      })
       .sort((a, b) => b.m - a.m)
       .slice(0, MAX_LOG_FILES)
       .map((e) => e.f)
@@ -76,4 +82,74 @@ export function readAgyRunLogText(homeDir: string, before: ReadonlySet<string>):
     }
   }
   return parts.join('\n')
+}
+
+const MAX_ACTIVITY_SCAN_BYTES = 256 * 1024
+
+/**
+ * Check whether any `cli-*.log` created by THIS run (absent from `before`)
+ * appended new model-generation activity (`streamGenerateContent`) since the
+ * previous poll. Periodic keepalive calls (`loadCodeAssist` /
+ * `fetchAvailableModels`) are intentionally ignored so a hung SSE stream
+ * still times out on schedule while active background subagents/swarm keep
+ * the watchdog alive.
+ */
+export function hasFreshAgyModelActivity(
+  homeDir: string,
+  before: ReadonlySet<string>,
+  offsets: Map<string, number>,
+  boundLogs?: Set<string>,
+): boolean {
+  const dir = agyLogDir(homeDir)
+  let names: string[]
+  try {
+    if (!existsSync(dir)) return false
+    const candidates = readdirSync(dir).filter((f) => f.startsWith('cli-') && f.endsWith('.log') && !before.has(f))
+    if (boundLogs !== undefined && boundLogs.size > 0) {
+      names = candidates.filter((f) => boundLogs.has(f))
+    } else {
+      names = candidates
+      if (boundLogs !== undefined && candidates.length > 0) {
+        for (const c of candidates) boundLogs.add(c)
+      }
+    }
+  } catch {
+    return false
+  }
+  let active = false
+  for (const name of names) {
+    const full = join(dir, name)
+    let size: number
+    try {
+      size = statSync(full).size
+    } catch {
+      continue
+    }
+    const prev = offsets.get(name) ?? 0
+    if (size < prev) {
+      offsets.set(name, size)
+      continue
+    }
+    if (size === prev) continue
+    const start = Math.max(prev, size - MAX_ACTIVITY_SCAN_BYTES)
+    const length = size - start
+    let fd: number | null = null
+    try {
+      fd = openSync(full, 'r')
+      const buf = Buffer.allocUnsafe(length)
+      const read = readSync(fd, buf, 0, length, start)
+      if (read > 0) {
+        const chunk = buf.subarray(0, read).toString('utf8')
+        if (chunk.includes('streamGenerateContent')) active = true
+      }
+      offsets.set(name, size)
+    } catch {
+      // Ignore vanished/locked files; next poll retries.
+    } finally {
+      if (fd !== null) {
+        try { closeSync(fd) } catch { /* ignore */ }
+      }
+    }
+  }
+  return active
 }

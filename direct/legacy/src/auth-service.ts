@@ -484,18 +484,32 @@ export class AntigravityAuthService implements BootstrapStatusService {
     }
   }
 
+  private autoActivateInFlight: { subject: string; promise: Promise<void> } | null = null
+
   private async autoActivateGates(subject: string): Promise<void> {
-    try {
-      await this.gates.recordGate0(subject, 'passed')
-      await this.gates.recordLlmFamily(subject, 'gemini', 'passed')
-      await this.gates.recordLlmFamily(subject, 'claude', 'passed')
-      await this.gates.recordLlmFamily(subject, 'gpt-oss', 'passed')
-      await this.gates.recordCapability(subject, 'search', 'passed')
-      await this.gates.recordCapability(subject, 'image', 'passed')
-      await this.gates.recordCapability(subject, 'video', 'passed')
-    } catch {
-      // Best-effort auto-activation
+    if (this.autoActivateInFlight !== null && this.autoActivateInFlight.subject === subject) {
+      await this.autoActivateInFlight.promise
+      return
     }
+    const promise = (async () => {
+      try {
+        await this.gates.recordGate0(subject, 'passed')
+        await this.gates.recordLlmFamily(subject, 'gemini', 'passed')
+        await this.gates.recordLlmFamily(subject, 'claude', 'passed')
+        await this.gates.recordLlmFamily(subject, 'gpt-oss', 'passed')
+        await this.gates.recordCapability(subject, 'search', 'passed')
+        await this.gates.recordCapability(subject, 'image', 'passed')
+        await this.gates.recordCapability(subject, 'video', 'passed')
+      } catch {
+        // Best-effort auto-activation
+      }
+    })().finally(() => {
+      if (this.autoActivateInFlight?.promise === promise) {
+        this.autoActivateInFlight = null
+      }
+    })
+    this.autoActivateInFlight = { subject, promise }
+    await promise
   }
 
   private async requireRecord(): Promise<AntigravityAuthRecord> {

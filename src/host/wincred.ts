@@ -127,7 +127,7 @@ export function invalidateWindowsCredentialCache(): void {
   cachedWinCredRaw = null
 }
 
-/** Read raw UTF-8 credential blob from Windows Credential Manager (with short-lived in-memory caching). */
+/** Read raw UTF-8 credential blob from Windows Credential Manager (pass maxAgeMs=0 to bypass cache for slot guards). */
 export function readWindowsCredentialRaw(target = 'gemini:antigravity', maxAgeMs = 2500): string | null {
   if (!IS_WIN) return null
   const now = Date.now()
@@ -194,9 +194,13 @@ export function parseWindowsProxyServer(raw: string): string {
         map.set(part.slice(0, eq).toLowerCase(), part.slice(eq + 1).trim())
       }
     }
-    const target = map.get('https') || map.get('http') || map.get('socks') || parts[0] || ''
-    if (!target) return ''
-    return /^https?:\/\//i.test(target) ? target : `http://${target}`
+    const target = map.get('https') || map.get('http')
+    if (target) return /^https?:\/\//i.test(target) ? target : `http://${target}`
+    const socks = map.get('socks')
+    if (socks) return /^socks\d?:\/\//i.test(socks) ? socks : `socks5://${socks}`
+    const first = parts[0] || ''
+    if (!first || first.includes('=')) return ''
+    return /^https?:\/\//i.test(first) ? first : `http://${first}`
   }
   return /^https?:\/\//i.test(s) ? s : `http://${s}`
 }

@@ -158,7 +158,7 @@
   "scripts": {
     "build": "tsdown",
     "check": "tsc --noEmit && tsc -p tsconfig.direct.json",
-    "test": "node --experimental-transform-types --test --test-concurrency=1 \"test/**/*.test.ts\"",
+    "test": "node --test --test-concurrency=1 \"test/**/*.test.ts\"",
     "test:direct": "vitest run --config vitest.direct.config.ts",
     "test:fast": "node scripts/fast-test.mjs"
   },

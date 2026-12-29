@@ -21,8 +21,9 @@
 //   * Safe interval: 1500ms sequential throttle between probes to prevent WAF / 403 rate limits.
 
 import { randomBytes, randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { writeFileAtomicSync } from '../common/atomic-write.ts'
 import { stateDir } from '../common/config.ts'
 import { shouldPollAccount, type FamilyQuotaInfo, type ManagedAccount, type ModelFamily } from '../common/pool-types.ts'
 import type { PluginConfig } from '../common/types.ts'
@@ -168,12 +169,9 @@ export class WarmupHistoryStore {
   save(): void {
     try {
       this.pruneOldEntries()
+      mkdirSync(dirname(this.filePath), { recursive: true })
       const obj = Object.fromEntries(this.history.entries())
-      // Write-then-rename: a crash mid-write must not leave a truncated JSON
-      // file that resets every cooldown on the next boot.
-      const tmp = `${this.filePath}.${process.pid}.tmp`
-      writeFileSync(tmp, JSON.stringify(obj, null, 2), 'utf8')
-      renameSync(tmp, this.filePath)
+      writeFileAtomicSync(this.filePath, JSON.stringify(obj, null, 2))
     } catch {
       // best-effort save
     }
@@ -189,6 +187,7 @@ export class WarmupHistoryStore {
   }
 
   record(key: string, now = Date.now()): void {
+    this.load()
     this.history.set(key, now)
     this.save()
   }
@@ -210,16 +209,28 @@ export class WarmupHistoryStore {
 
 export class WarmupService {
   readonly history: WarmupHistoryStore
+  private readonly pool: AccountPoolManager
+  private readonly quota: QuotaService
+  private readonly globalProxy: () => string
+  private readonly agyVersion: () => string | null
+  private readonly config: () => PluginConfig
+  private readonly log: (msg: string) => void
 
   constructor(
-    private readonly pool: AccountPoolManager,
-    private readonly quota: QuotaService,
-    private readonly globalProxy: () => string = () => '',
-    private readonly agyVersion: () => string | null = () => null,
-    private readonly config: () => PluginConfig = () => ({} as PluginConfig),
-    private readonly log: (msg: string) => void = () => undefined,
+    pool: AccountPoolManager,
+    quota: QuotaService,
+    globalProxy: () => string = () => '',
+    agyVersion: () => string | null = () => null,
+    config: () => PluginConfig = () => ({} as PluginConfig),
+    log: (msg: string) => void = () => undefined,
     historyStore?: WarmupHistoryStore,
   ) {
+    this.pool = pool
+    this.quota = quota
+    this.globalProxy = globalProxy
+    this.agyVersion = agyVersion
+    this.config = config
+    this.log = log
     this.history = historyStore ?? new WarmupHistoryStore()
   }
 

@@ -164,7 +164,7 @@ export function foldEfforts(raw: readonly RawModel[]): CatalogEntry[] {
         // verbatim rather than inventing a base.
         const hasBare = slugSet.has(base)
         const hasSibling = raw.some(
-          (x) => x.slug.startsWith(base + '-') && EFFORT_SUFFIXES.some((e) => x.slug.endsWith('-' + e)) && x.slug !== r.slug,
+          (x) => EFFORT_SUFFIXES.some((e) => x.slug === base + '-' + e) && x.slug !== r.slug,
         );
         if (hasBare || hasSibling) {
         const entry = bases.get(base) ?? { label: stripEffortLabel(r.label, eff), efforts: new Set<string>() };
@@ -259,12 +259,19 @@ export class ModelCatalog {
   private static readonly FALLBACK_RETRY_MS = 60_000;
   private lastAttemptAt = 0;
 
+  private readonly discover: DiscoverFn
+  private readonly ttlMs: number
+  private readonly onUpdate?: () => void
+
   constructor(
-    private readonly discover: DiscoverFn,
+    discover: DiscoverFn,
     fallbackDefs: readonly FallbackModelDef[],
-    private readonly ttlMs: number,
-    private readonly onUpdate?: () => void,
+    ttlMs: number,
+    onUpdate?: () => void,
   ) {
+    this.discover = discover
+    this.ttlMs = ttlMs
+    this.onUpdate = onUpdate
     this.current = {
       source: 'fallback',
       models: buildFallbackCatalog(fallbackDefs),
