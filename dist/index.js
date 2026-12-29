@@ -5357,7 +5357,11 @@ async function acquireCrossProcessSlotLock(baseDir, options = {}) {
 					}
 				} else isStale = true;
 			} catch {
-				isStale = true;
+				try {
+					isStale = Date.now() - statSync(lockFile).mtimeMs > 2e3;
+				} catch {
+					isStale = false;
+				}
 			}
 			if (isStale) try {
 				unlinkSync(lockFile);
@@ -5997,12 +6001,17 @@ const MAX_ACTIVITY_SCAN_BYTES = 262144;
 * still times out on schedule while active background subagents/swarm keep
 * the watchdog alive.
 */
-function hasFreshAgyModelActivity(homeDir, before, offsets) {
+function hasFreshAgyModelActivity(homeDir, before, offsets, boundLogs) {
 	const dir = agyLogDir(homeDir);
 	let names;
 	try {
 		if (!existsSync(dir)) return false;
-		names = readdirSync(dir).filter((f) => f.startsWith("cli-") && f.endsWith(".log") && !before.has(f));
+		const candidates = readdirSync(dir).filter((f) => f.startsWith("cli-") && f.endsWith(".log") && !before.has(f));
+		if (boundLogs !== void 0 && boundLogs.size > 0) names = candidates.filter((f) => boundLogs.has(f));
+		else {
+			names = candidates;
+			if (boundLogs !== void 0 && candidates.length > 0) for (const c of candidates) boundLogs.add(c);
+		}
 	} catch {
 		return false;
 	}
@@ -6189,6 +6198,7 @@ const TOOL_STEP_TYPES = /* @__PURE__ */ new Set([
 	139
 ]);
 const MAX_CACHE_AGE_MS = 3e5;
+const MAX_CACHED_CONVS = 32;
 const caches = /* @__PURE__ */ new Map();
 const loadInFlights = /* @__PURE__ */ new Map();
 /**
@@ -6415,10 +6425,13 @@ async function loadAgyDbData(conversationId, accountHome) {
 		const sql = `SELECT idx, step_type, hex(step_payload) AS payload_hex FROM steps WHERE (step_type IN (5,7,8,9,14,15,17,21,33,101,132,138,139)) AND length(step_payload) > 20`;
 		let lines = null;
 		let lastErr = null;
+		let nodeSqliteUnavailable = false;
 		try {
 			lines = await queryViaNodeSqlite(dbPath, sql);
 		} catch (err) {
 			lastErr = err;
+			const errCode = err?.code;
+			nodeSqliteUnavailable = nodeSqliteQuery === null || errCode === "ERR_UNKNOWN_BUILTIN_MODULE" || errCode === "MODULE_NOT_FOUND" || err instanceof Error && /no node:sqlite|disabled|not available/i.test(err.message);
 			try {
 				const { stdout } = await execFileAsync("sqlite3", [
 					"-cmd",
@@ -6434,7 +6447,7 @@ async function loadAgyDbData(conversationId, accountHome) {
 				});
 				lines = stdout.split("\n");
 			} catch (cliErr) {
-				lastErr = cliErr;
+				if (nodeSqliteUnavailable) lastErr = cliErr;
 				lines = null;
 			}
 		}
@@ -6613,6 +6626,7 @@ async function loadCached(conversationId, accountHome) {
 	const promise = (async () => {
 		const data = await loadAgyDbData(conversationId, accountHome);
 		if (lastFailureAt !== prevFailureAt && lastFailureAt !== 0 && caches.has(key)) return;
+		caches.delete(key);
 		caches.set(key, {
 			data: {
 				conversationId,
@@ -6623,6 +6637,11 @@ async function loadCached(conversationId, accountHome) {
 			},
 			cachedAt: now
 		});
+		while (caches.size > MAX_CACHED_CONVS) {
+			const oldestKey = caches.keys().next().value;
+			if (oldestKey === void 0) break;
+			caches.delete(oldestKey);
+		}
 	})();
 	loadInFlights.set(key, promise);
 	try {
@@ -7360,6 +7379,8 @@ var AgyAdapter = class AgyAdapter extends LlmAdapter {
 	*/
 	nonAccountRetryBudget = /* @__PURE__ */ new Map();
 	static NON_ACCOUNT_RETRY_MAX = 3;
+	/** Must exceed generationIdleMs (15m+) so consecutive timeouts cannot reset the retry counter. */
+	static NON_ACCOUNT_RETRY_WINDOW_MS = 36e5;
 	deps;
 	constructor(deps) {
 		super();
@@ -7459,7 +7480,7 @@ var AgyAdapter = class AgyAdapter extends LlmAdapter {
 		if (!(code === Err.TIMEOUT || code === Err.PROCESS_EXIT || code === Err.INVALID_OUTPUT || manual && (code === Err.NETWORK || code === Err.OVERLOADED))) return false;
 		const now = Date.now();
 		const prev = this.nonAccountRetryBudget.get(sessionKey);
-		const fresh = prev === void 0 || now - prev.firstAt > AgyAdapter.FAILOVER_WINDOW_MS;
+		const fresh = prev === void 0 || now - prev.firstAt > AgyAdapter.NON_ACCOUNT_RETRY_WINDOW_MS;
 		const count = fresh ? 0 : prev.count;
 		if (count >= AgyAdapter.NON_ACCOUNT_RETRY_MAX) return false;
 		this.nonAccountRetryBudget.set(sessionKey, {
@@ -8114,6 +8135,7 @@ var AgyAdapter = class AgyAdapter extends LlmAdapter {
 		const activeSubagentKeys = /* @__PURE__ */ new Set();
 		let asyncWorkDispatched = false;
 		const runLogOffsets = /* @__PURE__ */ new Map();
+		const boundRunLogs = /* @__PURE__ */ new Set();
 		const longToolIdleMinutes = cfg.longToolIdleMinutes > 0 ? cfg.longToolIdleMinutes : 0;
 		const printTimeoutMinutes = Math.max(longToolIdleMinutes > 0 ? longToolIdleMinutes : 240, Math.ceil(cfg.timeoutMs / 6e4));
 		const longToolIdleMs = longToolIdleMinutes > 0 ? longToolIdleMinutes * 6e4 : cfg.timeoutMs;
@@ -8161,7 +8183,7 @@ var AgyAdapter = class AgyAdapter extends LlmAdapter {
 					return;
 				}
 				if (openToolKeys.size === 0 && activeSubagentKeys.size === 0 && asyncWorkDispatched) {
-					if (hasFreshAgyModelActivity(runLogHome, runLogsBefore, runLogOffsets)) {
+					if (hasFreshAgyModelActivity(runLogHome, runLogsBefore, runLogOffsets, boundRunLogs)) {
 						lastOutputAt = Date.now();
 						runningProc?.noteActivity(currentIdleBudgetMs);
 						const budgetMins = Math.max(1, Math.round(currentIdleBudgetMs / 6e4));
@@ -8429,6 +8451,7 @@ var AgyAdapter = class AgyAdapter extends LlmAdapter {
 			const handleLine = (line) => {
 				for (const ev of parser.feed(line + "\n")) {
 					if (ev.kind !== "garbage") {
+						if (!sawAnyEvent) hasFreshAgyModelActivity(runLogHome, runLogsBefore, runLogOffsets, boundRunLogs);
 						sawAnyEvent = true;
 						slotHandoff?.onFirstEvent();
 						lastOutputAt = Date.now();
@@ -8614,7 +8637,10 @@ var AgyAdapter = class AgyAdapter extends LlmAdapter {
 			}
 			if (failure !== null) {
 				if (failure.code === Err.NETWORK) failure.retryAfterMs = networkRetryDelayMs(this.noteNetworkFailure(sessionKey));
-				else this.clearNetworkStreak(sessionKey);
+				else {
+					this.clearNetworkStreak(sessionKey);
+					if (sessionKey !== "") this.nonAccountRetryBudget.delete(sessionKey);
+				}
 			}
 			rec.settle(failure);
 			const superseded = this.activeRuns.get(sessionKey) !== void 0 && this.activeRuns.get(sessionKey) !== rec;
@@ -12431,7 +12457,7 @@ function removeAccountUnified(pool, accountId, directDir = directStoreDir()) {
 	const initialLen = directData.accounts.length;
 	directData.accounts = directData.accounts.filter((a) => a.id !== accountId && (!target?.email || !a.email || a.email.toLowerCase() !== target.email.toLowerCase()));
 	if (directData.accounts.length !== initialLen) {
-		if (directData.activeId === accountId) {
+		if (!(directData.activeId !== void 0 && directData.accounts.some((a) => a.id === directData.activeId))) {
 			directData.activeId = directData.accounts[0]?.id;
 			const next = directData.accounts[0];
 			if (directData.activeId && next) writeDirectAuth({
