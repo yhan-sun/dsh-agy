@@ -247,7 +247,14 @@ export function startCallbackListener(timeoutMs = 300_000): CallbackHandle {
   })
 
   const server: Server = createServer((req, res) => {
-    const url = new URL(req.url ?? '/', 'http://localhost')
+    let url: URL
+    try {
+      url = new URL(req.url ?? '/', 'http://localhost')
+    } catch {
+      res.writeHead(400)
+      res.end('Bad request')
+      return
+    }
     if (url.pathname !== OAUTH_CALLBACK_PATH) {
       res.writeHead(404)
       res.end('Not found')
@@ -264,7 +271,8 @@ export function startCallbackListener(timeoutMs = 300_000): CallbackHandle {
       res.end(`<h2>Authorization failed: ${oauthError.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch] ?? ch)}</h2>`)
       clearTimeout(timeout)
       rejectResult(new Error(`oauth error: ${oauthError}`))
-      setTimeout(() => server.close(), 1500)
+      const closeTimer = setTimeout(() => { server.closeAllConnections?.(); server.close() }, 1500)
+      closeTimer.unref?.()
       return
     }
     if (!code || !state) {
@@ -277,7 +285,8 @@ export function startCallbackListener(timeoutMs = 300_000): CallbackHandle {
     clearTimeout(timeout)
     resolveResult({ code, state })
     // Give the browser a moment to render before the listener closes.
-    setTimeout(() => server.close(), 1500)
+    const closeTimer = setTimeout(() => { server.closeAllConnections?.(); server.close() }, 1500)
+    closeTimer.unref?.()
   })
 
   server.on('error', (error: NodeJS.ErrnoException) => {
@@ -293,8 +302,10 @@ export function startCallbackListener(timeoutMs = 300_000): CallbackHandle {
 
   const timeout = setTimeout(() => {
     rejectResult(new Error('timed out waiting for the OAuth callback'))
+    server.closeAllConnections?.()
     server.close()
   }, timeoutMs)
+  timeout.unref?.()
 
   return {
     result,

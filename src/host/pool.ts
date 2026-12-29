@@ -1,6 +1,7 @@
 // AccountPoolManager: multi-profile credential isolation, family-scoped cooldown,
 // and sticky sequential drain scheduling for Google Antigravity accounts.
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { writeFileAtomicSync } from '../common/atomic-write.ts'
 import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import { homedir } from 'node:os'
 import {
@@ -42,26 +43,9 @@ export type AccountIneligibilityReason = 'disabled' | 'auth' | 'cooldown' | 'quo
  * fixed `.pool.json.tmp` and silently truncate the pool (2026-11-04).
  */
 function writeJsonAtomic(file: string, body: string): void {
-  const dir = dirname(file)
-  const tmp = join(dir, '.' + basename(file) + '.' + process.pid + '.' + Math.random().toString(36).slice(2, 8) + '.tmp')
-  writeFileSync(tmp, body, { encoding: 'utf8', mode: 0o600 })
-  // Never rename a truncated/unparsable snapshot over the real file.
-  JSON.parse(readFileSync(tmp, 'utf8'))
-  let lastErr: unknown
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      renameSync(tmp, file)
-      return
-    } catch (e) {
-      lastErr = e
-    }
-  }
-  try {
-    unlinkSync(tmp)
-  } catch {
-    // best effort
-  }
-  throw lastErr
+  // Never persist a truncated/unparsable snapshot over the real file.
+  JSON.parse(body)
+  writeFileAtomicSync(file, body, 0o600)
 }
 
 export function defaultPoolDir(home = homedir()): string {
@@ -731,6 +715,7 @@ export class AccountPoolManager {
       google: id,
       anthropic: id,
       openai: id,
+      argon: id,
     }
     this.data.lastActiveAccountId = id
     this.persist()
@@ -1205,26 +1190,33 @@ export class AccountPoolManager {
   getEarliestAvailableCountdown(family: ModelFamily): number | null {
     const now = Date.now()
     let earliest: number | null = null
-    const bump = (at: number | null): void => {
-      if (at === null || Number.isNaN(at) || at <= now) return
-      if (earliest === null || at < earliest) earliest = at
-    }
     for (const acc of this.data.accounts) {
       if (!acc.enabled || acc.authRequired) continue
+      // An account only becomes eligible once ALL of its active blockers clear.
+      let readyAt = 0
       const cd = acc.cooldowns?.[family]
-      if (cd && cd.cooldownUntil > now) bump(cd.cooldownUntil)
+      if (cd && cd.cooldownUntil > now) {
+        readyAt = Math.max(readyAt, cd.cooldownUntil)
+      }
       const quota = acc.quotas?.[family]
-      if (quota === undefined) continue
-      // An overridden snapshot has no enforceable reset yet: the gate is off
-      // until a poll writes fresher data.
-      const clearedAt = acc.quotaGateClearedAt?.[family]
-      if (clearedAt !== undefined && (quota.updatedAt ?? 0) <= clearedAt) continue
-      const drained5h = typeof quota.remainingFraction === 'number' && quota.remainingFraction <= LOW_QUOTA_5H
-        && typeof quota.resetTime === 'string' && Date.parse(quota.resetTime) > now
-      const drainedWeekly = typeof quota.weeklyFraction === 'number' && quota.weeklyFraction <= LOW_QUOTA_WEEKLY
-        && typeof quota.weeklyResetTime === 'string' && Date.parse(quota.weeklyResetTime) > now
-      if (drained5h || drainedWeekly) bump(this.nextQuotaResetAt(acc, family))
+      if (quota !== undefined) {
+        const clearedAt = acc.quotaGateClearedAt?.[family]
+        const gateActive = clearedAt === undefined || (quota.updatedAt ?? 0) > clearedAt
+        if (gateActive) {
+          const reset5h = typeof quota.resetTime === 'string' ? Date.parse(quota.resetTime) : Number.NaN
+          const drained5h = typeof quota.remainingFraction === 'number' && quota.remainingFraction <= LOW_QUOTA_5H
+            && Number.isFinite(reset5h) && reset5h > now
+          if (drained5h) readyAt = Math.max(readyAt, reset5h)
+          const resetWeekly = typeof quota.weeklyResetTime === 'string' ? Date.parse(quota.weeklyResetTime) : Number.NaN
+          const drainedWeekly = typeof quota.weeklyFraction === 'number' && quota.weeklyFraction <= LOW_QUOTA_WEEKLY
+            && Number.isFinite(resetWeekly) && resetWeekly > now
+          if (drainedWeekly) readyAt = Math.max(readyAt, resetWeekly)
+        }
+      }
+      if (readyAt > now && (earliest === null || readyAt < earliest)) {
+        earliest = readyAt
+      }
     }
-    return earliest !== null ? Math.max(0, (earliest as number) - now) : null
+    return earliest !== null ? Math.max(0, earliest - now) : null
   }
 }

@@ -50,18 +50,23 @@ export function mountCapabilityLifecycle(options: CapabilityLifecycleOptions): C
   let registration: (() => void) | undefined
   let generation = 0
   let disposed = false
-  const sync = (): void => {
+  let refreshInFlight = false
+  const sync = (allowRefresh = true): void => {
     if (disposed) return
-    const shouldRegister = options.enabled() && gateReady
+    const enabled = options.enabled()
+    const shouldRegister = enabled && gateReady
     if (shouldRegister && registration === undefined) {
       try { registration = options.register() } catch { gateReady = false }
     } else if (!shouldRegister && registration !== undefined) {
       const dispose = registration
       registration = undefined
       try { dispose() } catch { /* a broken public disposer cannot retain plugin ownership */ }
+    } else if (allowRefresh && enabled && !gateReady && !refreshInFlight) {
+      void refresh()
     }
   }
   const refresh = async (): Promise<void> => {
+    refreshInFlight = true
     const currentGeneration = ++generation
     let ready = false
     try {
@@ -70,10 +75,12 @@ export function mountCapabilityLifecycle(options: CapabilityLifecycleOptions): C
         && status.capabilities.some(capability => capability.id === options.id && capability.state === 'available')
     } catch {
       ready = false
+    } finally {
+      if (currentGeneration === generation) refreshInFlight = false
     }
     if (disposed || currentGeneration !== generation) return
     gateReady = ready
-    sync()
+    sync(false)
   }
   const unwatch = options.auth.watchStatus?.(() => { void refresh() }) ?? (() => {})
   const lifecycle = options.ctx as unknown as { effect?: (setup: () => () => Promise<void>, label?: string) => unknown }
@@ -91,7 +98,7 @@ export function mountCapabilityLifecycle(options: CapabilityLifecycleOptions): C
       }
     }
   }, options.label)
-  sync()
+  sync(false)
   void refresh()
   return { sync, refresh }
 }

@@ -98,8 +98,8 @@ interface AgyDbData {
 const TOOL_STEP_TYPES = new Set([5, 7, 8, 9, 17, 21, 33, 101, 132, 138, 139])
 
 const MAX_CACHE_AGE_MS = 300_000 // 5 minutes
-let cache: AgyDbCache | null = null
-let cacheTime = 0
+const caches = new Map<string, { data: AgyDbCache; cachedAt: number }>()
+const loadInFlights = new Map<string, Promise<void>>()
 
 /**
  * Failure backoff state. Without it, a missing `sqlite3` binary (or an
@@ -115,7 +115,6 @@ let failureWindowMs = 0
 let warnedUnavailable = false
 
 /** In-flight loader: parallel readFullToolArgs/readStepThoughts share one spawn. */
-let loadInFlight: { key: string; promise: Promise<AgyDbData> } | null = null
 
 /** agy conversation ids are path-safe tokens; reject anything else before join(). */
 const SAFE_CONVERSATION_ID = /^[A-Za-z0-9_-]{1,64}$/
@@ -358,9 +357,11 @@ async function loadAgyDbData(conversationId: string, accountHome?: string): Prom
     // the sqlite3 CLI stays as the fallback for runtimes without node:sqlite.
     const sql = `SELECT idx, step_type, hex(step_payload) AS payload_hex FROM steps WHERE (step_type IN (5,7,8,9,14,15,17,21,33,101,132,138,139)) AND length(step_payload) > 20`
     let lines: string[] | null = null
+    let lastErr: unknown = null
     try {
       lines = await queryViaNodeSqlite(dbPath, sql)
-    } catch {
+    } catch (err) {
+      lastErr = err
       try {
         const { stdout } = await execFileAsync('sqlite3', [
           '-cmd', '.timeout 2000',
@@ -373,12 +374,13 @@ async function loadAgyDbData(conversationId: string, accountHome?: string): Prom
           maxBuffer: 25 * 1024 * 1024,
         })
         lines = stdout.split('\n')
-      } catch {
+      } catch (cliErr) {
+        lastErr = cliErr
         lines = null
       }
     }
     if (lines === null) {
-      throw new Error('no sqlite reader available (node:sqlite and sqlite3 CLI both failed)')
+      throw lastErr instanceof Error ? lastErr : new Error('no sqlite reader available (node:sqlite and sqlite3 CLI both failed)')
     }
 
     for (const line of lines) {
@@ -564,40 +566,42 @@ function scanFallbackJson(payload: Buffer): CachedStep | null {
  */
 async function loadCached(conversationId: string, accountHome?: string): Promise<void> {
   const now = Date.now()
-  // Negative-cache window after a failed load: serve the (empty) cached view
+  // Negative-cache window after a failed load: serve cached/empty view
   // instead of re-spawning per event.
   if (lastFailureAt !== 0 && now - lastFailureAt < failureWindowMs) return
 
   const key = conversationId + '|' + (accountHome ?? '')
-  if (loadInFlight !== null && loadInFlight.key === key) {
-    await loadInFlight.promise
+  const existing = loadInFlights.get(key)
+  if (existing !== undefined) {
+    await existing
     return
   }
-  const promise = loadAgyDbData(conversationId, accountHome)
-  loadInFlight = { key, promise }
-  try {
-    const data = await promise
-    cache = {
-      conversationId,
-      steps: data.steps,
-      thoughts: data.thoughts,
-      checkedSteps: data.seenSteps,
-      loaded: true,
+  const prevFailureAt = lastFailureAt
+  const promise = (async () => {
+    const data = await loadAgyDbData(conversationId, accountHome)
+    // Do not wipe a previously populated cache entry on a transient read error.
+    if (lastFailureAt !== prevFailureAt && lastFailureAt !== 0 && caches.has(key)) {
+      return
     }
-    cacheTime = now
+    caches.set(key, {
+      data: {
+        conversationId,
+        steps: data.steps,
+        thoughts: data.thoughts,
+        checkedSteps: data.seenSteps,
+        loaded: true,
+      },
+      cachedAt: now,
+    })
+  })()
+  loadInFlights.set(key, promise)
+  try {
+    await promise
   } finally {
-    if (loadInFlight !== null && loadInFlight.promise === promise) loadInFlight = null
+    if (loadInFlights.get(key) === promise) loadInFlights.delete(key)
   }
 }
 
-/**
- * Read the full tool parameter object for a given step index from the agy
- * conversation database. Returns null when the DB is unavailable or does
- * not contain the requested step.
- *
- * Results are cached per conversationId for up to 5 minutes to avoid
- * repeated DB reads within the same session.
- */
 export async function readFullToolArgs(
   conversationId: string,
   stepIndex: number,
@@ -605,23 +609,20 @@ export async function readFullToolArgs(
 ): Promise<{ name: string; args: Record<string, unknown> } | null> {
   if (!isSafeConversationId(conversationId)) return null
 
+  const key = conversationId + '|' + (accountHome ?? '')
   const now = Date.now()
-  if (cache?.conversationId === conversationId && cache.loaded && (now - cacheTime) < MAX_CACHE_AGE_MS) {
-    const cached = cache.steps.get(stepIndex)
+  const entry = caches.get(key)
+  if (entry !== undefined && entry.data.loaded && (now - entry.cachedAt) < MAX_CACHE_AGE_MS) {
+    const cached = entry.data.steps.get(stepIndex)
     if (cached !== undefined) return cached
-    if (cache.checkedSteps.has(stepIndex) && (now - cacheTime) < 500) return null
+    if (entry.data.checkedSteps.has(stepIndex) && (now - entry.cachedAt) < 500) return null
   }
 
   await loadCached(conversationId, accountHome)
 
-  return cache?.steps.get(stepIndex) ?? null
+  return caches.get(key)?.data.steps.get(stepIndex) ?? null
 }
 
-/**
- * Read the full thought/reasoning text for a given step index from the agy
- * conversation database. Returns null when the DB is unavailable or the
- * step does not contain thought text.
- */
 export async function readStepThoughts(
   conversationId: string,
   stepIndex: number,
@@ -629,35 +630,31 @@ export async function readStepThoughts(
 ): Promise<string | null> {
   if (!isSafeConversationId(conversationId)) return null
 
+  const key = conversationId + '|' + (accountHome ?? '')
   const now = Date.now()
-  if (cache?.conversationId === conversationId && cache.loaded && (now - cacheTime) < MAX_CACHE_AGE_MS) {
-    const cached = cache.thoughts.get(stepIndex)
+  const entry = caches.get(key)
+  if (entry !== undefined && entry.data.loaded && (now - entry.cachedAt) < MAX_CACHE_AGE_MS) {
+    const cached = entry.data.thoughts.get(stepIndex)
     if (cached !== undefined) return cached
-    if (cache.checkedSteps.has(stepIndex) && (now - cacheTime) < 500) return null
+    if (entry.data.checkedSteps.has(stepIndex) && (now - entry.cachedAt) < 500) return null
   }
 
   await loadCached(conversationId, accountHome)
 
-  return cache?.thoughts.get(stepIndex) ?? null
+  return caches.get(key)?.data.thoughts.get(stepIndex) ?? null
 }
 
 /** Clear the DB cache (e.g. when a run settles). */
 export function clearAgyDbCache(): void {
-  cache = null
+  caches.clear()
   lastFailureAt = 0
   failureWindowMs = 0
   warnedUnavailable = false
 }
 
-/**
- * TEST-ONLY injection: point the module at a custom agy conversations dir.
- * Never call from production code (module-level directory is shared within a
- * process); used only by unit tests to exercise parsing against a temp DB.
- */
 export function __setAgyDbDirForTest(dir: string): void {
   AGY_DB_DIR = dir
-  cache = null
-  cacheTime = 0
+  caches.clear()
   lastFailureAt = 0
   failureWindowMs = 0
   warnedUnavailable = false

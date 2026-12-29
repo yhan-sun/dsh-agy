@@ -80,12 +80,19 @@ export class PoolAuthFlow {
   private doneResetTimer: NodeJS.Timeout | null = null
   private readonly open: (url: string) => Promise<boolean>
 
+  private readonly pool: AccountPoolManager
+  private readonly quota: QuotaService
+  private readonly log: (msg: string) => void
+
   constructor(
-    private readonly pool: AccountPoolManager,
-    private readonly quota: QuotaService,
-    private readonly log: (msg: string) => void = () => {},
+    pool: AccountPoolManager,
+    quota: QuotaService,
+    log: (msg: string) => void = () => {},
     deps: PoolAuthFlowDeps = {},
   ) {
+    this.pool = pool
+    this.quota = quota
+    this.log = log
     this.open = deps.openBrowser ?? openBrowser
   }
 
@@ -139,10 +146,16 @@ export class PoolAuthFlow {
     }
     const mode: 'auto' | 'manual' = listener ? 'auto' : 'manual'
 
-    const browserOpened = await this.open(url)
-
+    this.flow = null
+    // Assign `this.flow` before awaiting browser open so concurrent begin()/cancel()
+    // calls can abort this flow cleanly and never race on the callback port.
     const active: ActiveFlow = { ...flow, verifier, state, url, mode, listener }
     this.flow = active
+    const browserOpened = await this.open(url)
+    if (this.flow !== active) {
+      if (listener) await listener.close().catch(() => undefined)
+      return { ok: false, ...this.statusValue }
+    }
     this.setStatus({
       phase: 'waiting',
       stagingId: active.stagingId,
@@ -220,6 +233,7 @@ export class PoolAuthFlow {
     this.setStatus({ phase: 'exchanging' })
     try {
       const tokens = await exchangeCode(code, flow.verifier, flow.proxyUrl)
+      if (this.flow !== flow) return
       const tokenFile = writeAgyTokenFile(flow.dir, tokens)
       if (flow.primary && process.platform === 'win32') {
         try {
@@ -230,12 +244,13 @@ export class PoolAuthFlow {
         }
       }
       const email = await fetchUserEmail(tokens.access_token, flow.proxyUrl)
+      if (this.flow !== flow) return
       if (flow.primary && process.platform === 'win32') {
         try {
           // Record the freshly verified primary credential so every later slot
           // handoff restores THIS login instead of "whatever the slot held".
           const raw = readFileSync(tokenFile, 'utf8')
-          writePrimaryCredential({ raw, email, savedAt: Date.now() })
+          writePrimaryCredential({ raw, email, savedAt: Date.now() }, this.pool.dir)
         } catch {
           // best-effort
         }
@@ -268,6 +283,7 @@ export class PoolAuthFlow {
       if (flow.listener) void flow.listener.close().catch(() => undefined)
       this.setStatus({ phase: 'done', alias: acc.alias, code: 'account_activated' })
     } catch (err) {
+      if (this.flow !== flow) return
       this.fail('exchange_failed', err)
     }
   }

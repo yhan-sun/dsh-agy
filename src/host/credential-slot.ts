@@ -36,7 +36,8 @@
 //     carries THAT account's refresh token. Otherwise nothing is written.
 //   * A secondary whose credential has been clobbered by another account's is
 //     detected and refused, so it can never silently spend the primary's quota.
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { writeFileAtomicSync } from '../common/atomic-write.ts'
 import { dirname, join } from 'node:path'
 import { EventEmitter } from 'node:events'
 import type { ManagedAccount } from '../common/pool-types.ts'
@@ -138,20 +139,13 @@ function readTokenFileRaw(file: string): string | null {
   }
 }
 
-/** Atomic-ish replace: write a sibling temp file then rename over the target. */
+/** Atomic-ish replace: write a unique sibling temp file then rename over the target. */
 function writeFileAtomic(file: string, data: string): boolean {
-  const tmp = file + '.tmp-' + process.pid + '-' + Date.now()
   try {
     mkdirSync(dirname(file), { recursive: true })
-    writeFileSync(tmp, data, { encoding: 'utf8' })
-    renameSync(tmp, file)
+    writeFileAtomicSync(file, data)
     return true
   } catch {
-    try {
-      unlinkSync(tmp)
-    } catch {
-      // ignore
-    }
     return false
   }
 }
@@ -436,16 +430,24 @@ export async function acquireCrossProcessSlotLock(
       }
     }
 
-    // Try atomic write of temporary file and rename
+    // Exclusive create ('wx'): unlike tempFile+renameSync (which overwrites on
+    // Windows and POSIX), O_CREAT|O_EXCL lets at most one process acquire.
     const payload: SlotLockData = {
       pid: process.pid,
       acquiredAt: Date.now(),
       holder: options.holder,
     }
-    const tempFile = lockFile + '.tmp-' + process.pid + '-' + Date.now()
+    let acquired = false
     try {
-      writeFileSync(tempFile, JSON.stringify(payload), { flag: 'wx', encoding: 'utf8' })
-      renameSync(tempFile, lockFile)
+      writeFileSync(lockFile, JSON.stringify(payload), { flag: 'wx', encoding: 'utf8' })
+      acquired = true
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code
+      if (code !== 'EEXIST' && code !== 'EPERM' && code !== 'EBUSY') {
+        throw err
+      }
+    }
+    if (acquired) {
       let released = false
       return () => {
         if (released) return
@@ -454,19 +456,13 @@ export async function acquireCrossProcessSlotLock(
           if (existsSync(lockFile)) {
             const raw = readFileSync(lockFile, 'utf8')
             const parsed = JSON.parse(raw) as SlotLockData
-            if (parsed.pid === process.pid) {
+            if (parsed.pid === process.pid && parsed.acquiredAt === payload.acquiredAt) {
               unlinkSync(lockFile)
             }
           }
         } catch {
           // best-effort cleanup
         }
-      }
-    } catch {
-      try {
-        unlinkSync(tempFile)
-      } catch {
-        // ignore
       }
     }
 
@@ -495,7 +491,7 @@ export interface SlotIo {
 export function defaultSlotIo(): SlotIo {
   return {
     platform: process.platform,
-    readSlot: () => readWindowsCredentialRaw(SLOT_TARGET),
+    readSlot: () => readWindowsCredentialRaw(SLOT_TARGET, 0),
     writeSlot: (raw) => writeWindowsCredentialRaw(raw, SLOT_TARGET),
     identify: identifyCredential,
   }

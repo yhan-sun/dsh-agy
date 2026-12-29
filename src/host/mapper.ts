@@ -183,7 +183,10 @@ export class EventMapper {
   private readonly toolCallStates = new Map<string, ToolCallState>()
   private emittedCompactionNotice = false
 
-  constructor(private readonly opts: EventMapperOptions) {
+  private readonly opts: EventMapperOptions
+
+  constructor(opts: EventMapperOptions) {
+    this.opts = opts
     this.sawTextStep = opts.initialSawText === true
   }
 
@@ -385,17 +388,23 @@ export class EventMapper {
             if (d) yield d
           }
         } else {
-          // agy re-delivers subagent progress as cumulative snapshots of the
-          // same step; emitting the banner + full text on every update used to
-          // duplicate the whole transcript. Track the step's accumulated text
-          // and emit only the grown suffix (same contract as the thinking
-          // branch), with the banner on the first emission only.
           const prev = this.emittedByKey.get(ev.stepKey) ?? ''
-          const deltaText = suffixDelta(prev, ev.text)
-          this.emittedByKey.set(ev.stepKey, ev.text)
           const banner = prev === '' ? '[agy subagent] ' : ''
-          const d = this.appendDelta(banner + deltaText)
-          if (d) yield d
+          if (ev.fragment === true) {
+            this.emittedByKey.set(ev.stepKey, prev + ev.text)
+            const d = this.appendDelta(banner + ev.text)
+            if (d) yield d
+          } else {
+            // agy re-delivers subagent progress as cumulative snapshots of the
+            // same step; emitting the banner + full text on every update used to
+            // duplicate the whole transcript. Track the step's accumulated text
+            // and emit only the grown suffix (same contract as the thinking
+            // branch), with the banner on the first emission only.
+            const deltaText = suffixDelta(prev, ev.text)
+            this.emittedByKey.set(ev.stepKey, ev.text)
+            const d = this.appendDelta(banner + deltaText)
+            if (d) yield d
+          }
         }
         return
       }
@@ -411,6 +420,10 @@ export class EventMapper {
         const isCompleted =
           ev.state === 'DONE' ||
           ev.state === 'ERROR' ||
+          ev.state === 'COMPLETED' ||
+          ev.state === 'CANCELLED' ||
+          ev.state === 'FAILED' ||
+          ev.state === 'SKIPPED' ||
           (ev.state === undefined && (ev.tool.output !== undefined || ev.tool.error !== undefined))
         // The host's reasoning stream is durable, so a temporary progress
         // message here remains visible after the tool has finished. Keep
@@ -490,7 +503,8 @@ export class EventMapper {
       if (ev.response === '') return
       if (!this.sawTextStep) {
         yield* this.ensureBlock('text')
-        const d = this.appendDelta(ev.response)
+        const text = this.opts.mediaBaseUrl ? rewriteImageMarkdown(ev.response, this.opts.mediaBaseUrl) : ev.response
+        const d = this.appendDelta(text)
         if (d) yield d
       }
       if (ev.error !== undefined && ev.error !== '') {
@@ -500,7 +514,8 @@ export class EventMapper {
       }
     } else if (!this.sawTextStep && ev.response !== '') {
       yield* this.ensureBlock('text')
-      const d = this.appendDelta(ev.response)
+      const text = this.opts.mediaBaseUrl ? rewriteImageMarkdown(ev.response, this.opts.mediaBaseUrl) : ev.response
+      const d = this.appendDelta(text)
       if (d) yield d
     }
     yield* this.flushBannerOnlyThoughts()

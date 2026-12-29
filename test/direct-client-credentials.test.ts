@@ -28,8 +28,10 @@ test('direct OAuth loads a private local client or a complete explicit override'
     })
     const result = await exchange({ code: 'fixture-code', verifier: 'fixture-verifier', signal: new AbortController().signal })
     assert.equal(result.refreshToken, 'fixture-refresh')
-    chmodSync(path, 0o644)
-    assert.equal(directOAuthClientCredentials(), undefined)
+    if (process.platform !== 'win32') {
+      chmodSync(path, 0o644)
+      assert.equal(directOAuthClientCredentials(), undefined)
+    }
     process.env.AGY_CLIENT_ID = ' explicit-client '
     assert.equal(directOAuthClientCredentials(), undefined)
     process.env.AGY_CLIENT_SECRET = ' explicit-secret '

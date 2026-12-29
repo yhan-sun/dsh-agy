@@ -22,7 +22,7 @@ import { ensureIsolatedKeychain, isolatedHomeEnv, proxyEnvFor, startAgyProcess, 
 import { detectSystemProxy } from './wincred.ts'
 import { AbortedWaitError, WaitTimeoutError, acquireCredentialSlot, credentialSlotMutex, SlotUnavailableError, armSlotHandoff, type SlotHandoff } from './credential-slot.ts'
 import type { RunningProcess } from './runner.ts'
-import { agyHomeDirFor, readAgyRunLogText, snapshotAgyLogs } from './agy-log.ts'
+import { agyHomeDirFor, hasFreshAgyModelActivity, readAgyRunLogText, snapshotAgyLogs } from './agy-log.ts'
 import { stateDir } from '../common/config.ts'
 import { SENT_IMAGE_IDS_MAX, type SessionStore } from './sessions.ts'
 import { readFullToolArgs, readStepThoughts, clearAgyDbCache } from './agy-db.ts'
@@ -1013,9 +1013,19 @@ export class AgyAdapter extends LlmAdapter {
    */
   private readonly networkStreak = new Map<string, { count: number; at: number }>()
   private static readonly NETWORK_STREAK_WINDOW_MS = 600_000
+  /**
+   * sessionKey -> non-account-scoped continuation retries claimed in window.
+   * Prevents a settled TIMEOUT / PROCESS_EXIT / INVALID_OUTPUT (or manual-mode
+   * NETWORK / OVERLOADED) continuation from being replayed verbatim on every
+   * DSH retry instead of re-running the step.
+   */
+  private readonly nonAccountRetryBudget = new Map<string, { count: number; firstAt: number }>()
+  private static readonly NON_ACCOUNT_RETRY_MAX = 3
+  private readonly deps: AgyAdapterDeps
 
-  constructor(private readonly deps: AgyAdapterDeps) {
+  constructor(deps: AgyAdapterDeps) {
     super()
+    this.deps = deps
   }
 
   private warnOnce(key: string, msg: string): void {
@@ -1105,6 +1115,29 @@ export class AgyAdapter extends LlmAdapter {
     const count = fresh ? 0 : prev.count
     if (count >= max) return false
     this.failoverBudget.set(sessionKey, { count: count + 1, firstAt: fresh ? now : prev.firstAt })
+    return true
+  }
+
+  /**
+   * Claim one bounded continuation retry for a settled non-account-scoped
+   * retryable failure (TIMEOUT / PROCESS_EXIT / INVALID_OUTPUT, or NETWORK /
+   * OVERLOADED in manual mode) so DSH's retry re-runs instead of replaying the
+   * dead recording verbatim.
+   */
+  private claimNonAccountRetry(sessionKey: string, code: string | undefined): boolean {
+    if (code === undefined) return false
+    const manual = this.deps.pool?.getPoolData().mode === 'manual'
+    const retryable = code === Err.TIMEOUT
+      || code === Err.PROCESS_EXIT
+      || code === Err.INVALID_OUTPUT
+      || (manual && (code === Err.NETWORK || code === Err.OVERLOADED))
+    if (!retryable) return false
+    const now = Date.now()
+    const prev = this.nonAccountRetryBudget.get(sessionKey)
+    const fresh = prev === undefined || now - prev.firstAt > AgyAdapter.FAILOVER_WINDOW_MS
+    const count = fresh ? 0 : prev.count
+    if (count >= AgyAdapter.NON_ACCOUNT_RETRY_MAX) return false
+    this.nonAccountRetryBudget.set(sessionKey, { count: count + 1, firstAt: fresh ? now : prev.firstAt })
     return true
   }
 
@@ -1548,7 +1581,9 @@ export class AgyAdapter extends LlmAdapter {
       // must still surface as the turn's error instead of re-running the work
       // forever on rotating accounts.
       const deadFailure = rec !== undefined && rec.isSettled ? rec.failureInfo : null
-      if (rec !== undefined && !(deadFailure !== null && this.claimFailover(sessionKey, deadFailure.code))) {
+      const retryAsAccountFailover = deadFailure !== null && this.claimFailover(sessionKey, deadFailure.code)
+      const retryAsNonAccount = deadFailure !== null && !retryAsAccountFailover && this.claimNonAccountRetry(sessionKey, deadFailure.code)
+      if (rec !== undefined && !retryAsAccountFailover && !retryAsNonAccount) {
         yield* this.driveSpan(rec, continuation.eventIndex + 1, hasToolSupport, isCodeMode, goalContext, supportsGoalUpdate, supportsPlanExit, options.signal)
         return
       }
@@ -1557,7 +1592,11 @@ export class AgyAdapter extends LlmAdapter {
         this.warnOnce(
           'dead-continuation:' + continuation.runId,
           'agy run ' + continuation.runId + ' settled in ' + (deadFailure?.code ?? '') + ' — retrying this step instead of replaying it'
-            + (deadFailure?.code === Err.NETWORK && this.sharesSingleEgress() ? ' on the same account (shared egress)' : ' on another account'),
+            + (retryAsNonAccount
+              ? ' (fresh run)'
+              : deadFailure?.code === Err.NETWORK && this.sharesSingleEgress()
+                ? ' on the same account (shared egress)'
+                : ' on another account'),
         )
       } else {
         this.warnOnce(
@@ -1573,11 +1612,12 @@ export class AgyAdapter extends LlmAdapter {
     const rawModel = options.model
     const model = resolveModelSlug(rawModel)
     const entry = findEntry(catalog, model)
-    const isGemini = (model === '' ? cfg.defaultModel : model).toLowerCase().startsWith('gemini')
+    const modelLower = (model === '' ? cfg.defaultModel : model).toLowerCase()
+    const isEffortCapable = modelLower.startsWith('gemini') || modelLower.startsWith('argon') || /^claude-(?:sonnet|opus)-5-5$/.test(modelLower)
     // The catalog is advisory (the fallback list may be stale): accept unknown
     // ids, but validate explicit reasoning efforts against known entries.
     let effort: string | undefined
-    if (isGemini && !suppressEffort) {
+    if (isEffortCapable && !suppressEffort) {
       if (this.isEffortUnsupported(model)) {
         // agy told us this model takes no --effort (issue #67). Asking again
         // would fail the whole invocation, so the flag is dropped silently —
@@ -1747,8 +1787,15 @@ export class AgyAdapter extends LlmAdapter {
         // it out (bounded) and let the scheduler re-pick instead of making the
         // user resend. Longer waits still fail fast with an accurate ETA.
         if (countdown !== null && countdown > 0 && countdown <= 20_000) {
-          await new Promise((r) => setTimeout(r, countdown + 250))
-          account = pool.selectAccount(family) ?? undefined
+          await new Promise<void>((resolve) => {
+            if (options.signal?.aborted) { resolve(); return }
+            const onAbort = () => { clearTimeout(t); resolve() }
+            const t = setTimeout(() => { options.signal?.removeEventListener('abort', onAbort); resolve() }, countdown + 250)
+            options.signal?.addEventListener('abort', onAbort, { once: true })
+          })
+          if (!options.signal?.aborted) {
+            account = pool.selectAccount(family) ?? undefined
+          }
         }
         if (!account) {
           let why: string
@@ -2221,6 +2268,9 @@ export class AgyAdapter extends LlmAdapter {
     // can be bounded instead of holding a session for hours.
     const openToolKeys = new Set<string>()
     const openToolSince = new Map<string, number>()
+    const activeSubagentKeys = new Set<string>()
+    let asyncWorkDispatched = false
+    const runLogOffsets = new Map<string, number>()
     const longToolIdleMinutes = cfg.longToolIdleMinutes > 0 ? cfg.longToolIdleMinutes : 0
     const printTimeoutMinutes = Math.max(
       longToolIdleMinutes > 0 ? longToolIdleMinutes : 240,
@@ -2229,35 +2279,49 @@ export class AgyAdapter extends LlmAdapter {
     const longToolIdleMs = longToolIdleMinutes > 0 ? longToolIdleMinutes * 60_000 : cfg.timeoutMs
     let runningProc: ReturnType<typeof startAgyProcess> | null = null
     /**
-     * True once agy produced ANY output for this run. A run that has already
-     * emitted events is demonstrably alive and authenticated; a silent gap
-     * after that is a long model/tool phase, not a dead process. The idle
-     * watchdog used to kill those at the 10-minute default — 12 of the 37
-     * failures in one week of this user's logs were exactly
-     * "agy run was idle for 600000ms without output", each one costing the
-     * whole turn and a resend. Before the first event the strict budget stays:
-     * that is the genuinely wedged/unreachable-Google shape.
+     * True once agy produced ANY non-garbage event for this run.
      */
     let sawAnyEvent = false
-    /** Timestamp of the most recent stdout line — drives the silence heartbeat. */
+    /** Timestamp of the most recent event — drives the silence heartbeat. */
     let lastOutputAt = 0
     /**
      * Generation-phase silence budget: after the first event but with NO open
-     * tool step, a hung SSE stream (quota-wall stalls hang instead of
-     * returning a 429 — observed 2026-10-17 01:17: the last
-     * streamGenerateContent simply never answered) used to sit for the full
-     * 240-minute long-tool budget because "sawAnyEvent" upgraded it. Long
-     * silence is only legitimate while a TOOL is running; bare generation
-     * gets a bounded floor so the turn can fail, classify and rotate.
+     * tool/subagent step, a hung SSE stream (quota-wall stalls hang instead of
+     * returning a 429) gets a bounded floor so the turn can fail, classify and
+     * rotate.
      */
     const generationIdleMs = Math.max(cfg.timeoutMs, 15 * 60_000)
+    let currentIdleBudgetMs = cfg.timeoutMs
     const applyToolIdleBudget = (): void => {
-      runningProc?.noteActivity(openToolKeys.size > 0 ? longToolIdleMs : generationIdleMs)
+      if (openToolKeys.size > 0 || activeSubagentKeys.size > 0) {
+        currentIdleBudgetMs = longToolIdleMs
+      } else if (sawAnyEvent) {
+        currentIdleBudgetMs = generationIdleMs
+      } else {
+        currentIdleBudgetMs = cfg.timeoutMs
+      }
+      runningProc?.noteActivity(currentIdleBudgetMs)
     }
-    // Long-tool heartbeat: while a tool step is open nothing else is
-    // observable, so log its age every few minutes. A 3h silent hang used to
-    // look like a dead session (flash-blast incident, 2026-10-10).
-    const TOOL_HEARTBEAT_MS = 5 * 60_000
+    const isTerminalState = (state: string | undefined, tool?: { output?: unknown; error?: unknown }): boolean =>
+      state === 'DONE' ||
+      state === 'ERROR' ||
+      state === 'COMPLETED' ||
+      state === 'CANCELLED' ||
+      state === 'FAILED' ||
+      state === 'SKIPPED' ||
+      (state === undefined && tool !== undefined && (tool.output !== undefined || tool.error !== undefined))
+    const isAsyncDispatchTool = (name: string, output: unknown): boolean => {
+      const n = name.toLowerCase()
+      if (n === 'invoke_subagent' || n === 'swarm' || n === 'schedule' || n === 'run_workflow') return true
+      if (typeof output === 'string' && /Created the following subagent|running as a background task|"status"\s*:\s*"added"/i.test(output)) {
+        return true
+      }
+      return false
+    }
+    // Long-tool / background-subagent heartbeat: while a tool step is open or
+    // background subagents are actively issuing model requests in cli-*.log,
+    // log progress and keep the watchdog from prematurely killing healthy work.
+    const TOOL_HEARTBEAT_MS = Math.min(5 * 60_000, Math.max(60_000, Math.floor(generationIdleMs / 3)))
     let toolHeartbeat: NodeJS.Timeout | null = null
     const stopToolHeartbeat = (): void => {
       if (toolHeartbeat !== null) {
@@ -2268,26 +2332,41 @@ export class AgyAdapter extends LlmAdapter {
     const startToolHeartbeat = (): void => {
       if (toolHeartbeat !== null) return
       toolHeartbeat = setInterval(() => {
-        if (openToolKeys.size === 0 && !sawAnyEvent) {
+        if (openToolKeys.size === 0 && activeSubagentKeys.size === 0 && !sawAnyEvent) {
           stopToolHeartbeat()
           return
+        }
+        // Async subagents/swarm emit no parent stdout while running, yet keep
+        // appending streamGenerateContent lines to this run's cli-*.log.
+        // Only reset the watchdog on REAL fresh model activity (ignoring
+        // loadCodeAssist / fetchAvailableModels keepalives) so a hung SSE
+        // stream still fails at generationIdleMs.
+        if (openToolKeys.size === 0 && activeSubagentKeys.size === 0 && asyncWorkDispatched) {
+          if (hasFreshAgyModelActivity(runLogHome, runLogsBefore, runLogOffsets)) {
+            lastOutputAt = Date.now()
+            runningProc?.noteActivity(currentIdleBudgetMs)
+            const budgetMins = Math.max(1, Math.round(currentIdleBudgetMs / 60_000))
+            this.deps.log?.(
+              'agy background subagents still active: fresh model activity in cli log (idle budget ' +
+              budgetMins + 'm) — keeping run alive',
+            )
+            return
+          }
         }
         let oldest = Date.now()
         for (const startedAt of openToolSince.values()) {
           if (startedAt < oldest) oldest = startedAt
         }
-        // With no tool step open the interesting number is time since the LAST
-        // output, not since a tool start: an empty openToolSince map used to
-        // leave `oldest` at "now" and the log permanently claimed "1m" of
-        // silence while the run had actually been quiet for hours.
         if (openToolKeys.size === 0 && lastOutputAt > 0) oldest = lastOutputAt
         const mins = Math.max(1, Math.round((Date.now() - oldest) / 60_000))
+        const budgetMins = Math.max(1, Math.round(currentIdleBudgetMs / 60_000))
         this.deps.log?.(
-          openToolKeys.size > 0
-            ? 'agy tool step still running: ' + openToolKeys.size + ' open, oldest ' + mins +
-              'm (idle budget ' + Math.round(longToolIdleMs / 60_000) + 'm) — the turn is waiting on agy'
+          openToolKeys.size > 0 || activeSubagentKeys.size > 0
+            ? 'agy tool/subagent step still running: ' + openToolKeys.size + ' tool(s), ' +
+              activeSubagentKeys.size + ' subagent(s), oldest ' + mins +
+              'm (idle budget ' + budgetMins + 'm) — the turn is waiting on agy'
             : 'agy run still working: no new output for ' + mins + 'm (idle budget ' +
-              Math.round(longToolIdleMs / 60_000) + 'm) — the turn is waiting on agy; press Stop to cancel',
+              budgetMins + 'm) — the turn is waiting on agy; press Stop to cancel',
         )
       }, TOOL_HEARTBEAT_MS)
       toolHeartbeat.unref?.()
@@ -2524,7 +2603,11 @@ export class AgyAdapter extends LlmAdapter {
       // Reached with dispatchSettled still false ONLY when the caller
       // abandoned this generator mid-wait (Stop / stream closed): flag it so a
       // grant that lands afterwards is handed back instead of leaking.
-      if (!dispatchSettled) abandonedDuringDispatch = true
+      stopDispatchHeartbeat()
+      if (!dispatchSettled) {
+        abandonedDuringDispatch = true
+        this.clearInFlightPrompt(sessionKey, prompt)
+      }
     }
     stopDispatchHeartbeat()
     // The machine-wide credential slot only has to stay ours until the child
@@ -2697,23 +2780,34 @@ export class AgyAdapter extends LlmAdapter {
       // started right after a tool-calls span and only receives the prompt when
       // the tool result comes back.
       const handleLine = (line: string) => {
-        sawAnyEvent = true
-        // First output = agy resolved its credential; give the machine-wide
-        // slot back so other accounts' sessions can run concurrently.
-        slotHandoff?.onFirstEvent()
-        lastOutputAt = Date.now()
-        startToolHeartbeat()
-        applyToolIdleBudget()
         for (const ev of parser.feed(line + '\n')) {
+          if (ev.kind !== 'garbage') {
+            sawAnyEvent = true
+            // First event = agy resolved its credential; give the machine-wide
+            // slot back so other accounts' sessions can run concurrently.
+            slotHandoff?.onFirstEvent()
+            lastOutputAt = Date.now()
+            startToolHeartbeat()
+            applyToolIdleBudget()
+          }
           if (ev.kind === 'init' && ev.conversationId) streamCid = ev.conversationId
           if (ev.kind === 'result' && ev.conversationId !== '') streamCid = ev.conversationId
+          if (ev.kind === 'step' && ev.stepKind === 'subagent') {
+            if (!isTerminalState(ev.state)) {
+              if (!activeSubagentKeys.has(ev.stepKey)) {
+                activeSubagentKeys.add(ev.stepKey)
+                applyToolIdleBudget()
+                startToolHeartbeat()
+              }
+            } else if (activeSubagentKeys.delete(ev.stepKey)) {
+              applyToolIdleBudget()
+            }
+          }
           if (ev.kind === 'step' && ev.stepKind === 'tool' && ev.tool) {
-            // Mirror mapper's completion rule: DONE/ERROR state, or legacy
-            // events that carry output/error without an explicit state.
-            const completed =
-              ev.state === 'DONE' ||
-              ev.state === 'ERROR' ||
-              (ev.state === undefined && (ev.tool.output !== undefined || ev.tool.error !== undefined))
+            if (isAsyncDispatchTool(ev.tool.name, ev.tool.output)) {
+              asyncWorkDispatched = true
+            }
+            const completed = isTerminalState(ev.state, ev.tool)
             if (!completed) {
               if (!openToolKeys.has(ev.stepKey)) {
                 openToolKeys.add(ev.stepKey)
@@ -2724,7 +2818,9 @@ export class AgyAdapter extends LlmAdapter {
             } else if (openToolKeys.delete(ev.stepKey)) {
               openToolSince.delete(ev.stepKey)
               applyToolIdleBudget()
-              if (openToolKeys.size === 0) stopToolHeartbeat()
+              if (openToolKeys.size === 0 && activeSubagentKeys.size === 0 && !asyncWorkDispatched) {
+                stopToolHeartbeat()
+              }
             }
           }
           rec.append(ev)
@@ -2806,6 +2902,8 @@ export class AgyAdapter extends LlmAdapter {
       stopToolHeartbeat()
       openToolKeys.clear()
       openToolSince.clear()
+      activeSubagentKeys.clear()
+      openToolSince.clear()
       if (this.activeRuns.get(sessionKey) === rec) this.activeRuns.delete(sessionKey)
       this.clearInFlightPrompt(sessionKey, prompt)
       for (const ev of parser.flush()) {
@@ -2860,7 +2958,7 @@ export class AgyAdapter extends LlmAdapter {
           message: 'agy turn exceeded maxTurnMinutes (' + cfg.maxTurnMinutes + ' min) — the agy process tree was terminated. Re-send to continue. 本轮超过 maxTurnMinutes 上限，已终止 agy 进程树',
         }
       } else if (outcome.timedOut) {
-        failure = { kind: 'error', code: Err.TIMEOUT, message: 'agy run was idle for ' + cfg.timeoutMs + 'ms without output'
+        failure = { kind: 'error', code: Err.TIMEOUT, message: 'agy run was idle for ' + currentIdleBudgetMs + 'ms without output'
           + (silentTimeout
             ? ' — agy never emitted a single event; it is likely unable to reach Google (check proxy/network). 无法连接 Google，请检查代理或网络配置'
             : '') }
@@ -3084,7 +3182,7 @@ export class AgyAdapter extends LlmAdapter {
         // otherwise the model treats the interrupted user turn as the live
         // question and answers it instead of the newest message (the "latest
         // input ignored" bug, reproduced from session-c65a826e turns 17→19).
-        const interruptedTurn = failure.kind === 'aborted' || outcome.timedOut === true
+        const interruptedTurn = failure.kind === 'aborted' || outcome.timedOut === true || outcome.capped === true
         if (persistBinding && sessionAccountKey !== '' && staleConversation) {
           // If auth expired or conversation rejected, drop stale binding
           this.deps.store.delete(sessionAccountKey)
@@ -3202,13 +3300,20 @@ export class AgyAdapter extends LlmAdapter {
   ): AsyncIterable<StreamChunk> {
     const queue = new ChunkQueue()
     let abortedLocally = false
+    let mapper: EventMapper | null = null
     const onAbort = () => {
       abortedLocally = true
       rec.requestAbort?.()
-      queue.push({
-        type: 'finish',
-        reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'aborted by caller' } },
-      })
+      if (mapper !== null && !mapper.isFinished) {
+        for (const ch of mapper.emitFailure('aborted', 'ABORTED', 'agy run aborted by caller')) {
+          queue.push(ch)
+        }
+      } else {
+        queue.push({
+          type: 'finish',
+          reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'aborted by caller' } },
+        })
+      }
       queue.close()
     }
     signal?.addEventListener('abort', onAbort, { once: true })
@@ -3221,7 +3326,7 @@ export class AgyAdapter extends LlmAdapter {
       const resolved = new Map<number, Record<string, unknown>>()
       const resolvedThoughts = new Map<number, string>()
       const convId = rec.conversationId
-      const mapper = new EventMapper({
+      mapper = new EventMapper({
         runId: rec.runId,
         cutOnTool,
         initialSawText: rec.sawTextBefore(from),
@@ -3365,6 +3470,7 @@ export class AgyAdapter extends LlmAdapter {
     try {
       yield* queue.drain()
     } finally {
+      abortedLocally = true
       signal?.removeEventListener('abort', onAbort)
     }
   }

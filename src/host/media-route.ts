@@ -43,7 +43,9 @@ export function resolveLocalMediaPath(rawPath: string, workspaceRoot?: string): 
   // a double-encoded query decodes to a literal 'file:///%E0%A4%A'); treat that
   // as "not a usable path" instead of letting a URIError escape the route.
   if (p.startsWith('file:///')) {
-    const decoded = safeDecodeUri(p.slice(8));
+    // Keep the leading '/' so POSIX/WSL paths stay absolute; line below strips
+    // it for Windows drive URLs (file:///D:/foo -> D:/foo).
+    const decoded = safeDecodeUri(p.slice(7));
     if (decoded === null) return null;
     p = decoded;
     // On Windows, file:///D:/foo -> D:/foo

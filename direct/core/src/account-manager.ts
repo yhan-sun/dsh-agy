@@ -1544,6 +1544,9 @@ export class AccountManager {
       this.currentAccountIndexByFamily.claude = -1
       this.currentAccountIndexByFamily.gemini = -1
       this.requestSessionStates.clear()
+      this.sessionUsedAccounts.clear()
+      this.sessionRequestCounts.clear()
+      getHealthTracker().reset(idx)
       return true
     }
 
@@ -1745,10 +1748,20 @@ export class AccountManager {
     }
     this.savePending = true
     this.saveTimeout = setTimeout(() => {
+      if (this.saveInFlight) {
+        // Chain behind the active write instead of launching concurrent saves.
+        this.saveInFlight = this.saveInFlight
+          .then(() => this.executeSave())
+          .finally(() => {
+            this.saveInFlight = null
+          })
+        return
+      }
       this.saveInFlight = this.executeSave().finally(() => {
         this.saveInFlight = null
       })
     }, 1000)
+    this.saveTimeout.unref?.()
   }
 
   async flushSaveToDisk(): Promise<void> {

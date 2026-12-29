@@ -701,7 +701,11 @@ export class TranslationService {
   private count = 0
   private cacheHits = 0
 
-  constructor(private readonly deps: TranslationServiceDeps) {}
+  private readonly deps: TranslationServiceDeps
+
+  constructor(deps: TranslationServiceDeps) {
+    this.deps = deps
+  }
 
   private now(): number {
     return this.deps.now?.() ?? Date.now()
@@ -741,6 +745,9 @@ export class TranslationService {
       }
       const running = this.inflight.get(key)
       if (running !== undefined) return running
+    }
+    if (req.force === true) {
+      return this.runChunked(text, target, language, signal, req.sessionId)
     }
     const task = this.runChunked(text, target, language, signal, req.sessionId).finally(() => {
       this.inflight.delete(key)
@@ -1020,7 +1027,9 @@ export class TranslationService {
       this.deps.log?.('auto-translate failed: ' + (e instanceof Error ? e.message : String(e)))
       return null
     } finally {
-      this.pending.delete(sessionId)
+      if (this.pending.get(sessionId)?.turn === turn) {
+        this.pending.delete(sessionId)
+      }
     }
   }
 

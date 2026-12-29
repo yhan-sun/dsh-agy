@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer'
 import * as net from 'node:net'
-import { PassThrough, Readable, Transform } from 'node:stream'
+import { PassThrough, Readable, Transform, pipeline } from 'node:stream'
 import * as tls from 'node:tls'
 import { createGunzip } from 'node:zlib'
 
@@ -161,11 +161,20 @@ function waitForHead(
     const cleanup = (finish: () => void) => {
       socket.off('data', onData)
       socket.off('error', onError)
+      socket.off('end', onEnd)
+      socket.off('close', onClose)
       clearTimeout(timeout)
       finish()
     }
 
     const onError = (error: Error) => cleanup(() => reject(error))
+    const onEnd = () =>
+      cleanup(() => reject(new Error('Antigravity connection closed before response headers arrived')))
+    const onClose = (hadError: boolean) => {
+      if (!hadError) {
+        cleanup(() => reject(new Error('Antigravity connection closed before response headers arrived')))
+      }
+    }
     const onData = (chunk: Buffer) => {
       buffer = Buffer.concat([buffer, chunk])
       const marker = buffer.indexOf('\r\n\r\n')
@@ -177,6 +186,8 @@ function waitForHead(
 
     socket.on('data', onData)
     socket.once('error', onError)
+    socket.once('end', onEnd)
+    socket.once('close', onClose)
   })
 }
 
@@ -370,11 +381,14 @@ function parseResponseHead(head: string): ParsedResponseHead {
       if (Number.isFinite(parsed) && parsed >= 0) {
         contentLength = parsed
       }
-      // Drop content-length from the surfaced headers when gzip is set, since
-      // the decoded body length differs from the wire length.
-      if (gzip) continue
     }
     headers.append(key, value)
+  }
+  // Drop content-length after parsing all headers when body framing/decoding
+  // changes the surfaced length (works even if Content-Length precedes
+  // Content-Encoding: gzip or Transfer-Encoding: chunked).
+  if (gzip || chunked) {
+    headers.delete('content-length')
   }
 
   return {
@@ -422,6 +436,7 @@ export class ContentLengthStream extends Transform {
 
 class ChunkedDecodeStream extends Transform {
   private buffer = Buffer.alloc(0)
+  private eofSeen = false
 
   override _transform(
     chunk: Buffer,
@@ -440,6 +455,9 @@ class ChunkedDecodeStream extends Transform {
   override _flush(callback: (error?: Error | null) => void): void {
     try {
       this.flushAvailableChunks()
+      if (!this.eofSeen) {
+        throw new Error('Unexpected EOF before terminating HTTP chunk')
+      }
       callback()
     } catch (error) {
       callback(error instanceof Error ? error : new Error(String(error)))
@@ -447,13 +465,16 @@ class ChunkedDecodeStream extends Transform {
   }
 
   private flushAvailableChunks(): void {
-    while (true) {
+    while (!this.eofSeen) {
       const lineEnd = this.buffer.indexOf('\r\n')
       if (lineEnd === -1) return
       const sizeLine = this.buffer.subarray(0, lineEnd).toString('latin1')
       const sizeText = sizeLine.split(';', 1)[0]?.trim() ?? ''
+      if (!/^[0-9a-fA-F]+$/.test(sizeText)) {
+        throw new Error(`Invalid chunk size: ${sizeLine}`)
+      }
       const size = Number.parseInt(sizeText, 16)
-      if (!Number.isFinite(size)) {
+      if (!Number.isSafeInteger(size) || size < 0) {
         throw new Error(`Invalid chunk size: ${sizeLine}`)
       }
       const chunkStart = lineEnd + 2
@@ -461,6 +482,7 @@ class ChunkedDecodeStream extends Transform {
       const nextOffset = chunkEnd + 2
       if (this.buffer.length < nextOffset) return
       if (size === 0) {
+        this.eofSeen = true
         this.buffer = Buffer.alloc(0)
         this.push(null)
         return
@@ -479,26 +501,30 @@ function buildResponseStream(
   idleTimeoutMs?: number,
   onDebug?: (message: string) => void,
 ): ReadableStream<Uint8Array> {
+  if (!head.chunked && head.contentLength === 0) {
+    socket.destroy()
+    return new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.close()
+      },
+    })
+  }
+
   const source = new PassThrough()
   if (leftover.length > 0) {
     source.write(leftover)
   }
-  socket.pipe(source)
 
-  let responseBody: Readable = source
+  const stages: Array<NodeJS.ReadableStream | NodeJS.WritableStream | NodeJS.ReadWriteStream> = [socket, source]
   if (head.chunked) {
-    responseBody = responseBody.pipe(new ChunkedDecodeStream())
+    stages.push(new ChunkedDecodeStream())
   } else if (typeof head.contentLength === 'number') {
-    // Non-chunked with a known length: emit exactly contentLength bytes then
-    // end, rather than reading until socket EOF (which over-reads on keep-alive
-    // connections and never ends if the server keeps the socket open).
-    responseBody = responseBody.pipe(
-      new ContentLengthStream(head.contentLength),
-    )
+    stages.push(new ContentLengthStream(head.contentLength))
   }
   if (head.gzip) {
-    responseBody = responseBody.pipe(createGunzip())
+    stages.push(createGunzip())
   }
+  const responseBody = stages[stages.length - 1] as Readable
 
   // Idle-read watchdog: if no body bytes arrive within idleTimeoutMs, destroy
   // the socket so a hung/stalled response can't hold the connection forever.
@@ -522,6 +548,7 @@ function buildResponseStream(
         ),
       )
     }, idleTimeoutMs)
+    idleTimer.unref?.()
   }
   socket.on('data', armIdle)
   armIdle()
@@ -539,14 +566,17 @@ function buildResponseStream(
     signal?.addEventListener('abort', abort, { once: true })
   }
 
-  responseBody.once('end', () => {
+  // pipeline() forwards errors across every upstream stage (socket, source,
+  // chunk/length decoder, gunzip) so socket.destroy(err) never crashes Node
+  // with an unhandled 'error' event.
+  const pipeDone = (err?: NodeJS.ErrnoException | null) => {
     cleanup()
+    if (err && !responseBody.destroyed) {
+      responseBody.destroy(err)
+    }
     socket.destroy()
-  })
-  responseBody.once('error', () => {
-    cleanup()
-    socket.destroy()
-  })
+  }
+  ;(pipeline as unknown as (...args: unknown[]) => void)(...stages, pipeDone)
   responseBody.once('close', cleanup)
   return Readable.toWeb(responseBody) as unknown as ReadableStream<Uint8Array>
 }

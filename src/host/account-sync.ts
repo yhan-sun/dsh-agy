@@ -1,7 +1,8 @@
 // account-sync: Bi-directional synchronization between the multi-account pool
 // and the direct transport account store, unifying credentials so accounts added
 // in either mode are available in both.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs'
+import { writeFileAtomicSync } from '../common/atomic-write.ts'
 import { join } from 'node:path'
 import type { AccountPoolManager } from './pool.ts'
 import type { ManagedAccount } from '../common/pool-types.ts'
@@ -44,7 +45,7 @@ export function readDirectAccounts(dir = directStoreDir()): DirectAccountsData {
 export function writeDirectAccounts(data: DirectAccountsData, dir = directStoreDir()): void {
   try {
     mkdirSync(dir, { recursive: true, mode: 0o700 })
-    writeFileSync(join(dir, 'accounts.json'), JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 })
+    writeFileAtomicSync(join(dir, 'accounts.json'), JSON.stringify(data, null, 2), 0o600)
   } catch (err) {
     console.error('[dsh-agy-link] failed to write direct accounts.json:', err)
   }
@@ -53,7 +54,7 @@ export function writeDirectAccounts(data: DirectAccountsData, dir = directStoreD
 export function writeDirectAuth(record: { refreshToken: string; projectId: string; email?: string }, dir = directStoreDir()): void {
   try {
     mkdirSync(dir, { recursive: true, mode: 0o700 })
-    writeFileSync(join(dir, 'auth.json'), JSON.stringify(record, null, 2), { encoding: 'utf8', mode: 0o600 })
+    writeFileAtomicSync(join(dir, 'auth.json'), JSON.stringify(record, null, 2), 0o600)
   } catch (err) {
     console.error('[dsh-agy-link] failed to write direct auth.json:', err)
   }
@@ -82,7 +83,7 @@ function writeTokenFile(accountDir: string, refreshToken: string): void {
       },
       auth_method: 'consumer',
     }
-    writeFileSync(tokenFile, JSON.stringify(doc, null, 2), { encoding: 'utf8', mode: 0o600 })
+    writeFileAtomicSync(tokenFile, JSON.stringify(doc, null, 2), 0o600)
   } catch (err) {
     console.error('[dsh-agy-link] failed to write token file in account dir:', err)
   }
@@ -256,6 +257,13 @@ export function removeAccountUnified(
           },
           directDir,
         )
+      } else {
+        try {
+          const authFile = join(directDir, 'auth.json')
+          if (existsSync(authFile)) unlinkSync(authFile)
+        } catch {
+          // best-effort
+        }
       }
     }
     writeDirectAccounts(directData, directDir)

@@ -38,11 +38,16 @@ export class AuthHelper {
   private signedInCache: { value: boolean | null; at: number } | null = null
   private signedInFlight: Promise<boolean | null> | null = null
 
+  private readonly bin: () => string | null
+  private readonly preemptAutoUpdate: () => boolean
+
   constructor(
-    private readonly bin: () => string | null,
-    /** Issue #49: pre-empt agy's auto-updater before probe/login spawns. */
-    private readonly preemptAutoUpdate: () => boolean = () => true,
-  ) {}
+    bin: () => string | null,
+    preemptAutoUpdate: () => boolean = () => true,
+  ) {
+    this.bin = bin
+    this.preemptAutoUpdate = preemptAutoUpdate
+  }
 
   status(): AuthStatus {
     return { ...this.state };

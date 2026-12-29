@@ -39,7 +39,12 @@ export function readJsonBody(
     const chunks: Buffer[] = []
     let size = 0
     let tooLarge = false
-    const done = (result: ReadJsonBodyResult): void => resolve(result)
+    let settled = false
+    const done = (result: ReadJsonBodyResult): void => {
+      if (settled) return
+      settled = true
+      resolve(result)
+    }
     emitter.on?.('data', (chunk) => {
       const buf = chunk ?? Buffer.alloc(0)
       size += buf.length
@@ -64,5 +69,7 @@ export function readJsonBody(
       }
     })
     emitter.on?.('error', () => done({ value: {}, tooLarge: false, invalid: true }))
+    emitter.on?.('aborted', () => done({ value: {}, tooLarge: false, invalid: true }))
+    emitter.on?.('close', () => done({ value: {}, tooLarge: false, invalid: true }))
   })
 }

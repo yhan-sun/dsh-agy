@@ -629,15 +629,18 @@ export function withAgyQuietEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.Pr
 const escalating = new WeakSet<ChildProcess>()
 
 function killTree(child: ChildProcess): void {
-  if (child.pid === undefined) return;
+  if (child.pid === undefined) return
   if (IS_WIN) {
     // No Unix process groups on Windows: kill the whole tree via taskkill.
     try {
-      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+      const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+      killer.on('error', () => {
+        try { child.kill() } catch { /* already gone */ }
+      })
     } catch {
       try { child.kill() } catch { /* already gone */ }
     }
-    return;
+    return
   }
   try {
     process.kill(-child.pid, 'SIGTERM');
@@ -645,9 +648,9 @@ function killTree(child: ChildProcess): void {
     try {
       child.kill('SIGTERM');
     } catch {
-      // already gone'
+      // already gone
+      return
     }
-    return;
   }
   // agy installs graceful-shutdown handlers; a run wedged in a dial-retry
   // loop (offline) ignores SIGTERM forever, which made the UI Stop button
@@ -710,6 +713,7 @@ export function startAgyProcess(opts: RunOptions): RunningProcess {
           windowsHide: true,
         });
   let stdout = '';
+  let stdoutHead = '';
   let stderr = '';
   let timedOut = false;
   let aborted = false;
@@ -746,12 +750,16 @@ export function startAgyProcess(opts: RunOptions): RunningProcess {
   let watchdog: NodeJS.Timeout | null = null;
   let idleBudgetMs = opts.timeoutMs;
   const refreshWatchdog = () => {
+    if (watchdog) {
+      clearTimeout(watchdog);
+      watchdog = null;
+    }
     if (!idleBudgetMs || idleBudgetMs <= 0 || settled) return;
-    if (watchdog) clearTimeout(watchdog);
     watchdog = setTimeout(() => {
       timedOut = true;
       killTree(child);
     }, idleBudgetMs);
+    watchdog.unref?.();
   };
   refreshWatchdog();
 
@@ -768,7 +776,11 @@ export function startAgyProcess(opts: RunOptions): RunningProcess {
     aborted = true;
     killTree(child);
   };
-  opts.signal?.addEventListener('abort', onAbort, { once: true });
+  if (opts.signal?.aborted) {
+    onAbort();
+  } else {
+    opts.signal?.addEventListener('abort', onAbort, { once: true });
+  }
 
   // No setEncoding('utf8') on purpose: the raw bytes are decoded line by line
   // through the console code page so Windows GBK tool output survives (issue #37).
@@ -779,6 +791,9 @@ export function startAgyProcess(opts: RunOptions): RunningProcess {
     refreshWatchdog();
     const text = stdoutDecoder.push(chunk);
     if (text === '') return;
+    if (stdoutHead.length < 65_536) {
+      stdoutHead = (stdoutHead + text).slice(0, 65_536);
+    }
     stdout += text;
     if (stdout.length > 4_000_000) stdout = stdout.slice(-2_000_000);
     pending += text;
@@ -796,9 +811,11 @@ export function startAgyProcess(opts: RunOptions): RunningProcess {
   });
 
   const outcome = new Promise<RunOutcome>((resolve) => {
+    let closeFallback: NodeJS.Timeout | null = null;
     const finish = (code: number | null, signal: NodeJS.Signals | null) => {
       if (settled) return;
       settled = true;
+      if (closeFallback) clearTimeout(closeFallback);
       if (watchdog) clearTimeout(watchdog);
       if (turnCap) clearTimeout(turnCap);
       opts.signal?.removeEventListener('abort', onAbort);
@@ -806,27 +823,46 @@ export function startAgyProcess(opts: RunOptions): RunningProcess {
       // trailing newline must still be decoded (and parsed) exactly once.
       const stdoutTail = stdoutDecoder.flush();
       if (stdoutTail !== '') {
+        if (stdoutHead.length < 65_536) {
+          stdoutHead = (stdoutHead + stdoutTail).slice(0, 65_536);
+        }
         stdout += stdoutTail;
         pending += stdoutTail;
       }
       const stderrTail = stderrDecoder.flush();
       if (stderrTail !== '') stderr = (stderr + stderrTail).slice(-4096);
       if (pending !== '') {
-        opts.onLine?.(pending);
+        opts.onLine?.(pending.replace(/\r$/, ''));
         pending = '';
       }
+      const effectiveStdout = stdout.length >= 2_000_000 && stdoutHead !== '' && !stdout.startsWith(stdoutHead)
+        ? stdoutHead + '\n' + stdout
+        : stdout;
       resolve({
         code,
         signal,
         timedOut,
         aborted,
         capped,
-        stdout,
+        stdout: effectiveStdout,
         stderrTail: stderr,
         durationMs: Date.now() - started,
       });
     };
-    child.on('exit', (code, signal) => finish(code, signal));
+    let exitCode: number | null = null;
+    let exitSignal: NodeJS.Signals | null = null;
+    child.on('exit', (code, signal) => {
+      exitCode = code;
+      exitSignal = signal;
+      // Wait for stdio pipes to drain ('close') so tail chunks without a
+      // trailing newline are never lost on Windows. Guard against grandchildren
+      // keeping inherited pipes open indefinitely.
+      if (!settled && closeFallback === null) {
+        closeFallback = setTimeout(() => finish(exitCode, exitSignal), GRACE_MS);
+        closeFallback.unref?.();
+      }
+    });
+    child.on('close', (code, signal) => finish(code ?? exitCode, signal ?? exitSignal));
     child.on('error', (err) => {
       stderr = (stderr + String(err)).slice(-4096);
       finish(null, null);
@@ -841,6 +877,7 @@ export function startAgyProcess(opts: RunOptions): RunningProcess {
       refreshWatchdog();
     },
     kill: (reason) => {
+      if (settled) return;
       if (reason === 'timeout') timedOut = true;
       else aborted = true;
       if (watchdog) clearTimeout(watchdog);
