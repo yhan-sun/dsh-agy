@@ -1,7 +1,7 @@
-import { C as networkRetryDelayMs, S as looksLikeRateLimit, T as shouldMarkAuthRequired, _ as looksLikeAuthFailure, a as readOverrides, b as looksLikeEligibilityFailure, c as ELIGIBILITY_ERROR_HINT, d as PROVIDER_ID, f as accountsShareSingleEgress, g as isTransportFailure, h as isAuthoritativeAuthError, i as overridesPath, l as Err, m as isAccountScopedFailure, n as require_undici, o as resolveConfig, p as extractAuthUrl, r as dshHome, s as stateDir, t as validDirectProxy, u as NETWORK_RETRY_DELAYS_MS, v as looksLikeAuthVerificationJitter, w as parseResetDurationMs, x as looksLikeHardRateLimit, y as looksLikeContextWindowExceeded } from "./direct-proxy-3dj9PGPI.js";
+import { C as networkRetryDelayMs, S as looksLikeRateLimit, T as shouldMarkAuthRequired, _ as looksLikeAuthFailure, a as readOverrides, b as looksLikeEligibilityFailure, c as ELIGIBILITY_ERROR_HINT, d as PROVIDER_ID, f as accountsShareSingleEgress, g as isTransportFailure, h as isAuthoritativeAuthError, i as overridesPath, l as Err, m as isAccountScopedFailure, n as require_undici, o as resolveConfig, p as extractAuthUrl, r as dshHome, s as stateDir, t as validDirectProxy, u as NETWORK_RETRY_DELAYS_MS, v as looksLikeAuthVerificationJitter, w as parseResetDurationMs, x as looksLikeHardRateLimit, y as looksLikeContextWindowExceeded } from "./direct-proxy-DSRmUGnt.js";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import path, { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { accessSync, chmodSync, constants, copyFileSync, createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, closeSync, constants, copyFileSync, createReadStream, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, unlink, writeFile } from "node:fs/promises";
 import * as dshLlm from "@deepseek-ai/dsh-llm";
@@ -12,7 +12,7 @@ import { EventEmitter } from "node:events";
 import { createServer } from "node:http";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-//#region src/common/pool-types.ts
+// src/common/pool-types.ts
 /**
 * Map a model slug to its backend quota counter family.
 *
@@ -71,8 +71,7 @@ function defaultPoolData() {
 		accounts: []
 	};
 }
-//#endregion
-//#region src/host/discovery.ts
+// src/host/discovery.ts
 function defaultConversationsDir() {
 	return process.env.DSH_AGY_CONVERSATIONS_DIR ?? join(homedir(), ".gemini", "antigravity-cli", "conversations");
 }
@@ -120,8 +119,7 @@ function diffConversations(before, dir = defaultConversationsDir()) {
 		ambiguous: added.length > 1
 	};
 }
-//#endregion
-//#region src/host/recording.ts
+// src/host/recording.ts
 function classifyToolError(error) {
 	if (/\b(no such file|file not found|cannot find (?:the )?file|enoent)\b/i.test(error)) return "missing_file";
 	if (/\b(system protection|protected by (?:the )?system|hardcoded.*protection|cannot bypass.*protection)\b/i.test(error)) return "system_protection";
@@ -138,6 +136,7 @@ var RunRecording = class {
 	settled = false;
 	failure = null;
 	resultConversationId = null;
+	sawResult = false;
 	lastStepUsageRaw = null;
 	/**
 	* Per-step generation timing for token-speed statistics: stepKey ->
@@ -179,7 +178,10 @@ var RunRecording = class {
 		this.events.push(ev);
 		const now = Date.now();
 		this.eventTimes.push(now);
-		if (ev.kind === "result") this.resultConversationId = ev.conversationId ?? null;
+		if (ev.kind === "result") {
+			this.sawResult = true;
+			this.resultConversationId = ev.conversationId ?? null;
+		}
 		if (ev.kind === "init" && typeof ev.conversationId === "string" && ev.conversationId !== "") this.resultConversationId = this.resultConversationId ?? ev.conversationId;
 		if (ev.kind === "step" && ev.usage) {
 			const out = typeof ev.usage.output_tokens === "number" && Number.isFinite(ev.usage.output_tokens) ? ev.usage.output_tokens : 0;
@@ -209,6 +211,7 @@ var RunRecording = class {
 	*/
 	speedStats() {
 		let tokens = 0;
+		let measuredTokens = 0;
 		let ms = 0;
 		let steps = 0;
 		let lastTps = null;
@@ -216,6 +219,7 @@ var RunRecording = class {
 			tokens += s.outputTokens;
 			const windowMs = s.lastAt - s.startedAt;
 			if (s.outputTokens > 0 && windowMs >= 500) {
+				measuredTokens += s.outputTokens;
 				ms += windowMs;
 				steps++;
 			}
@@ -225,12 +229,14 @@ var RunRecording = class {
 			if (ev === void 0 || ev.kind !== "step") continue;
 			const s = this.stepSpeed.get(ev.stepKey);
 			if (s === void 0) continue;
-			if (s.outputTokens > 0 && s.lastAt - s.startedAt >= 500) lastTps = s.outputTokens / ((s.lastAt - s.startedAt) / 1e3);
-			break;
+			if (s.outputTokens > 0 && s.lastAt - s.startedAt >= 500) {
+				lastTps = s.outputTokens / ((s.lastAt - s.startedAt) / 1e3);
+				break;
+			}
 		}
 		return {
 			lastTps,
-			avgTps: ms > 0 ? tokens / (ms / 1e3) : null,
+			avgTps: ms > 0 ? measuredTokens / (ms / 1e3) : null,
 			outputTokens: tokens,
 			measuredSteps: steps,
 			generatingMs: ms
@@ -280,7 +286,7 @@ var RunRecording = class {
 	}
 	/** Whether a result event (ok or error-with-response) was recorded. */
 	get hasResult() {
-		return this.resultConversationId !== null || this.events.some((e) => e.kind === "result");
+		return this.sawResult;
 	}
 	/** The last result envelope's finish-relevant projection, when one arrived. */
 	getResultEvent() {
@@ -480,8 +486,7 @@ var RunRegistry = class {
 		}
 	}
 };
-//#endregion
-//#region src/host/mirror-tool.ts
+// src/host/mirror-tool.ts
 const MIRROR_TOOL_NAME = "agy_tool";
 /** The only tool this DSH deployment lets a model call directly. */
 const WRAPPER_TOOL_NAME = "run_code";
@@ -1056,8 +1061,7 @@ function defineAgyMirrorTool(deps) {
 		}
 	});
 }
-//#endregion
-//#region src/host/dsh-goal.ts
+// src/host/dsh-goal.ts
 const toToolCallId$1 = dshLlm.ToolCallId ?? dshLlm.CallId ?? ((id) => id);
 function extractText$1(m) {
 	const content = m.content;
@@ -1304,8 +1308,7 @@ function buildPlanExitToolCallBlock(planMarkdown, blockIdx) {
 		}
 	}];
 }
-//#endregion
-//#region src/common/compaction.ts
+// src/common/compaction.ts
 /** Format a raw token count into human-friendly string like 128.5k, 14.2k, 1.2M, 500. */
 function formatTokenCount(tokens) {
 	if (typeof tokens !== "number" || !Number.isFinite(tokens) || tokens <= 0) return "0";
@@ -1339,8 +1342,7 @@ function renderCompactionMarker(notice) {
 	const encodedSummary = notice.summary ? encodeForMarkdownUrl(notice.summary) : "";
 	return `> [**上下文已压缩** · ${summaryText}](#agy-compaction-card?before=${notice.beforeTokens}&after=${notice.afterTokens}&items=${notice.items}&summary=${encodedSummary})\n\n`;
 }
-//#endregion
-//#region src/host/mapper.ts
+// src/host/mapper.ts
 const toToolCallId = dshLlm.ToolCallId ?? dshLlm.CallId ?? ((id) => id);
 /**
 * Disambiguate duplicate tool-call IDs across turns or multiple calls in a session.
@@ -1387,7 +1389,6 @@ function rewriteImageMarkdown(text, mediaBaseUrl) {
 	});
 }
 var EventMapper = class {
-	opts;
 	blockIdx = 0;
 	openType = null;
 	openAcc = "";
@@ -1410,6 +1411,7 @@ var EventMapper = class {
 	totalTextOutput = "";
 	toolCallStates = /* @__PURE__ */ new Map();
 	emittedCompactionNotice = false;
+	opts;
 	constructor(opts) {
 		this.opts = opts;
 		this.sawTextStep = opts.initialSawText === true;
@@ -1590,16 +1592,22 @@ var EventMapper = class {
 					}
 				} else {
 					const prev = this.emittedByKey.get(ev.stepKey) ?? "";
-					const deltaText = suffixDelta(prev, ev.text);
-					this.emittedByKey.set(ev.stepKey, ev.text);
 					const banner = prev === "" ? "[agy subagent] " : "";
-					const d = this.appendDelta(banner + deltaText);
-					if (d) yield d;
+					if (ev.fragment === true) {
+						this.emittedByKey.set(ev.stepKey, prev + ev.text);
+						const d = this.appendDelta(banner + ev.text);
+						if (d) yield d;
+					} else {
+						const deltaText = suffixDelta(prev, ev.text);
+						this.emittedByKey.set(ev.stepKey, ev.text);
+						const d = this.appendDelta(banner + deltaText);
+						if (d) yield d;
+					}
 				}
 				return;
 			}
 			if (ev.stepKind === "tool" && ev.tool) {
-				if (!(ev.state === "DONE" || ev.state === "ERROR" || ev.state === void 0 && (ev.tool.output !== void 0 || ev.tool.error !== void 0))) return;
+				if (!(ev.state === "DONE" || ev.state === "ERROR" || ev.state === "COMPLETED" || ev.state === "CANCELLED" || ev.state === "FAILED" || ev.state === "SKIPPED" || ev.state === void 0 && (ev.tool.output !== void 0 || ev.tool.error !== void 0))) return;
 				if (this.announcedTools.has(ev.stepKey)) return;
 				this.announcedTools.add(ev.stepKey);
 				if (!this.opts.cutOnTool) return;
@@ -1662,7 +1670,8 @@ var EventMapper = class {
 			if (ev.response === "") return;
 			if (!this.sawTextStep) {
 				yield* this.ensureBlock("text");
-				const d = this.appendDelta(ev.response);
+				const text = this.opts.mediaBaseUrl ? rewriteImageMarkdown(ev.response, this.opts.mediaBaseUrl) : ev.response;
+				const d = this.appendDelta(text);
 				if (d) yield d;
 			}
 			if (ev.error !== void 0 && ev.error !== "") {
@@ -1672,7 +1681,8 @@ var EventMapper = class {
 			}
 		} else if (!this.sawTextStep && ev.response !== "") {
 			yield* this.ensureBlock("text");
-			const d = this.appendDelta(ev.response);
+			const text = this.opts.mediaBaseUrl ? rewriteImageMarkdown(ev.response, this.opts.mediaBaseUrl) : ev.response;
+			const d = this.appendDelta(text);
 			if (d) yield d;
 		}
 		yield* this.flushBannerOnlyThoughts();
@@ -1749,8 +1759,7 @@ var EventMapper = class {
 		this.finished = true;
 	}
 };
-//#endregion
-//#region src/host/models.ts
+// src/host/models.ts
 /** Check if a model identifier belongs to the Gemini 4 Argon family. */
 function isArgonModel(id) {
 	return id.trim().toLowerCase().includes("argon");
@@ -1873,7 +1882,7 @@ function foldEfforts(raw) {
 			if (r.slug.endsWith(suffix)) {
 				const base = r.slug.slice(0, -suffix.length);
 				const hasBare = slugSet.has(base);
-				const hasSibling = raw.some((x) => x.slug.startsWith(base + "-") && EFFORT_SUFFIXES.some((e) => x.slug.endsWith("-" + e)) && x.slug !== r.slug);
+				const hasSibling = raw.some((x) => EFFORT_SUFFIXES.some((e) => x.slug === base + "-" + e) && x.slug !== r.slug);
 				if (hasBare || hasSibling) {
 					const entry = bases.get(base) ?? {
 						label: stripEffortLabel(r.label, eff),
@@ -1953,9 +1962,6 @@ function sanitizeCatalogEntries(models) {
 	};
 }
 var ModelCatalog = class ModelCatalog {
-	discover;
-	ttlMs;
-	onUpdate;
 	current;
 	accountCatalogs = /* @__PURE__ */ new Map();
 	refreshing = null;
@@ -1967,6 +1973,9 @@ var ModelCatalog = class ModelCatalog {
 	*/
 	static FALLBACK_RETRY_MS = 6e4;
 	lastAttemptAt = 0;
+	discover;
+	ttlMs;
+	onUpdate;
 	constructor(discover, fallbackDefs, ttlMs, onUpdate) {
 		this.discover = discover;
 		this.ttlMs = ttlMs;
@@ -2093,8 +2102,7 @@ function defaultEffortFor(entry, cfg) {
 	]) if (entry.efforts.includes(pref)) return pref;
 	return entry.efforts[entry.efforts.length - 1];
 }
-//#endregion
-//#region src/host/parser.ts
+// src/host/parser.ts
 const TEXT_STEP_TYPES = /* @__PURE__ */ new Set([
 	"agent_text",
 	"agenttext",
@@ -2315,7 +2323,12 @@ function classifyEvent(obj, seq) {
 		const toolInfo = stepKind === "tool" ? extractTool(src) : void 0;
 		const delta = extractTextDelta(src);
 		const text = delta !== void 0 ? delta : extractText(src);
-		const stateV = pick(src, ["state"]);
+		const stateV = pick(src, [
+			"state",
+			"status",
+			"step_state",
+			"stepState"
+		]);
 		if (stateV === "ERROR" && toolInfo && !toolInfo.error) toolInfo.error = "tool execution failed";
 		const usageRaw = pick(src, ["usage"]);
 		return {
@@ -2459,8 +2472,7 @@ var StreamJsonParser = class {
 		return ev;
 	}
 };
-//#endregion
-//#region src/host/media.ts
+// src/host/media.ts
 const EXT = {
 	"image/png": "png",
 	"image/jpeg": "jpg",
@@ -2657,8 +2669,7 @@ function describeAgyAutoUpdate(env = process.env, now = Date.now()) {
 	if (age < 9e5) return "suppressed — last check " + minutes + "m ago (agy fast path < 15m)";
 	return "stale — last check " + minutes + "m ago; the next spawn pre-empts it";
 }
-//#endregion
-//#region src/host/runner.ts
+// src/host/runner.ts
 const IS_WIN$2 = process.platform === "win32";
 /**
 * Windows pipes carry bytes in the CHILD's console code page: agy captures
@@ -3152,6 +3163,7 @@ function compareVersions(a, b) {
 function parseVersion(out) {
 	return out.match(/(\d+\.\d+\.\d+)/)?.[1] ?? null;
 }
+const GRACE_MS = 5e3;
 /**
 * Windows CreateProcess caps the command line at ~32767 chars. Leave headroom
 * for env, cwd, quoting, and the rest of the argv so a long `-p` prompt does
@@ -3220,6 +3232,10 @@ function killTree(child) {
 			], {
 				stdio: "ignore",
 				windowsHide: true
+			}).on("error", () => {
+				try {
+					child.kill();
+				} catch {}
 			});
 		} catch {
 			try {
@@ -3233,8 +3249,9 @@ function killTree(child) {
 	} catch {
 		try {
 			child.kill("SIGTERM");
-		} catch {}
-		return;
+		} catch {
+			return;
+		}
 	}
 	if (escalating.has(child)) return;
 	escalating.add(child);
@@ -3309,6 +3326,7 @@ function startAgyProcess(opts) {
 		windowsHide: true
 	});
 	let stdout = "";
+	let stdoutHead = "";
 	let stderr = "";
 	let timedOut = false;
 	let aborted = false;
@@ -3325,12 +3343,16 @@ function startAgyProcess(opts) {
 	let watchdog = null;
 	let idleBudgetMs = opts.timeoutMs;
 	const refreshWatchdog = () => {
+		if (watchdog) {
+			clearTimeout(watchdog);
+			watchdog = null;
+		}
 		if (!idleBudgetMs || idleBudgetMs <= 0 || settled) return;
-		if (watchdog) clearTimeout(watchdog);
 		watchdog = setTimeout(() => {
 			timedOut = true;
 			killTree(child);
 		}, idleBudgetMs);
+		watchdog.unref?.();
 	};
 	refreshWatchdog();
 	let turnCap = null;
@@ -3345,7 +3367,8 @@ function startAgyProcess(opts) {
 		aborted = true;
 		killTree(child);
 	};
-	opts.signal?.addEventListener("abort", onAbort, { once: true });
+	if (opts.signal?.aborted) onAbort();
+	else opts.signal?.addEventListener("abort", onAbort, { once: true });
 	const stdoutDecoder = makeLineDecoder(consoleOutputEncoding());
 	const stderrDecoder = makeLineDecoder(consoleOutputEncoding());
 	let pending = "";
@@ -3353,6 +3376,7 @@ function startAgyProcess(opts) {
 		refreshWatchdog();
 		const text = stdoutDecoder.push(chunk);
 		if (text === "") return;
+		if (stdoutHead.length < 65536) stdoutHead = (stdoutHead + text).slice(0, 65536);
 		stdout += text;
 		if (stdout.length > 4e6) stdout = stdout.slice(-2e6);
 		pending += text;
@@ -3371,35 +3395,49 @@ function startAgyProcess(opts) {
 	return {
 		child,
 		outcome: new Promise((resolve) => {
+			let closeFallback = null;
 			const finish = (code, signal) => {
 				if (settled) return;
 				settled = true;
+				if (closeFallback) clearTimeout(closeFallback);
 				if (watchdog) clearTimeout(watchdog);
 				if (turnCap) clearTimeout(turnCap);
 				opts.signal?.removeEventListener("abort", onAbort);
 				const stdoutTail = stdoutDecoder.flush();
 				if (stdoutTail !== "") {
+					if (stdoutHead.length < 65536) stdoutHead = (stdoutHead + stdoutTail).slice(0, 65536);
 					stdout += stdoutTail;
 					pending += stdoutTail;
 				}
 				const stderrTail = stderrDecoder.flush();
 				if (stderrTail !== "") stderr = (stderr + stderrTail).slice(-4096);
 				if (pending !== "") {
-					opts.onLine?.(pending);
+					opts.onLine?.(pending.replace(/\r$/, ""));
 					pending = "";
 				}
+				const effectiveStdout = stdout.length >= 2e6 && stdoutHead !== "" && !stdout.startsWith(stdoutHead) ? stdoutHead + "\n" + stdout : stdout;
 				resolve({
 					code,
 					signal,
 					timedOut,
 					aborted,
 					capped,
-					stdout,
+					stdout: effectiveStdout,
 					stderrTail: stderr,
 					durationMs: Date.now() - started
 				});
 			};
-			child.on("exit", (code, signal) => finish(code, signal));
+			let exitCode = null;
+			let exitSignal = null;
+			child.on("exit", (code, signal) => {
+				exitCode = code;
+				exitSignal = signal;
+				if (!settled && closeFallback === null) {
+					closeFallback = setTimeout(() => finish(exitCode, exitSignal), GRACE_MS);
+					closeFallback.unref?.();
+				}
+			});
+			child.on("close", (code, signal) => finish(code ?? exitCode, signal ?? exitSignal));
 			child.on("error", (err) => {
 				stderr = (stderr + String(err)).slice(-4096);
 				finish(null, null);
@@ -3410,6 +3448,7 @@ function startAgyProcess(opts) {
 			refreshWatchdog();
 		},
 		kill: (reason) => {
+			if (settled) return;
 			if (reason === "timeout") timedOut = true;
 			else aborted = true;
 			if (watchdog) clearTimeout(watchdog);
@@ -3429,8 +3468,7 @@ async function probeProcess(bin, args, timeoutMs = 3e4, signal, env, preemptAuto
 		preemptAutoUpdate
 	}).outcome;
 }
-//#endregion
-//#region src/host/wincred.ts
+// src/host/wincred.ts
 const IS_WIN$1 = process.platform === "win32";
 const WIN_CRED_SCRIPT = `
 param($target, $user, $action, $payload)
@@ -3541,7 +3579,7 @@ function runWinCredPs(target, user, action, payload = "") {
 	}).trim();
 }
 let cachedWinCredRaw = null;
-/** Read raw UTF-8 credential blob from Windows Credential Manager (with short-lived in-memory caching). */
+/** Read raw UTF-8 credential blob from Windows Credential Manager (pass maxAgeMs=0 to bypass cache for slot guards). */
 function readWindowsCredentialRaw(target = "gemini:antigravity", maxAgeMs = 2500) {
 	if (!IS_WIN$1) return null;
 	const now = Date.now();
@@ -3585,9 +3623,13 @@ function parseWindowsProxyServer(raw) {
 			const eq = part.indexOf("=");
 			if (eq !== -1) map.set(part.slice(0, eq).toLowerCase(), part.slice(eq + 1).trim());
 		}
-		const target = map.get("https") || map.get("http") || map.get("socks") || parts[0] || "";
-		if (!target) return "";
-		return /^https?:\/\//i.test(target) ? target : `http://${target}`;
+		const target = map.get("https") || map.get("http");
+		if (target) return /^https?:\/\//i.test(target) ? target : `http://${target}`;
+		const socks = map.get("socks");
+		if (socks) return /^socks\d?:\/\//i.test(socks) ? socks : `socks5://${socks}`;
+		const first = parts[0] || "";
+		if (!first || first.includes("=")) return "";
+		return /^https?:\/\//i.test(first) ? first : `http://${first}`;
 	}
 	return /^https?:\/\//i.test(s) ? s : `http://${s}`;
 }
@@ -3737,6 +3779,60 @@ function detectSystemProxy(platform = process.platform) {
 		expiresAt: now + 3e5
 	};
 }
+// src/common/atomic-write.ts
+let seq = 0;
+/** Unique temp path beside `file` (same directory, so rename stays atomic). */
+function atomicTmpPath(file) {
+	const rand = Math.random().toString(36).slice(2, 8);
+	return file + "." + process.pid + "." + (seq++).toString(36) + "." + rand + ".tmp";
+}
+const RETRY_DELAYS_MS = [
+	5,
+	15,
+	40,
+	100
+];
+const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+function sleepSync(ms) {
+	try {
+		Atomics.wait(SLEEP_BUF, 0, 0, ms);
+	} catch {
+		const end = Date.now() + ms;
+		while (Date.now() < end);
+	}
+}
+function isRetryableRenameError(err) {
+	const code = err?.code;
+	return code === "EPERM" || code === "EBUSY" || code === "EACCES";
+}
+/** Write `data` to `file` atomically; retries transient Windows rename locks. */
+function writeFileAtomicSync(file, data, mode) {
+	const tmp = atomicTmpPath(file);
+	try {
+		writeFileSync(tmp, data, mode !== void 0 ? {
+			encoding: "utf8",
+			mode
+		} : "utf8");
+		let lastErr;
+		for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) try {
+			renameSync(tmp, file);
+			return;
+		} catch (err) {
+			lastErr = err;
+			if (attempt < RETRY_DELAYS_MS.length && isRetryableRenameError(err)) {
+				sleepSync(RETRY_DELAYS_MS[attempt]);
+				continue;
+			}
+			throw err;
+		}
+		throw lastErr;
+	} catch (err) {
+		try {
+			if (existsSync(tmp)) unlinkSync(tmp);
+		} catch {}
+		throw err;
+	}
+}
 /**
 * Write `body` to `file` without ever publishing a torn snapshot: a tmp name
 * unique per writer (pid + random), a JSON round-trip check, then `rename`
@@ -3744,24 +3840,8 @@ function detectSystemProxy(platform = process.platform) {
 * fixed `.pool.json.tmp` and silently truncate the pool (2026-11-04).
 */
 function writeJsonAtomic(file, body) {
-	const dir = dirname(file);
-	const tmp = join(dir, "." + basename(file) + "." + process.pid + "." + Math.random().toString(36).slice(2, 8) + ".tmp");
-	writeFileSync(tmp, body, {
-		encoding: "utf8",
-		mode: 384
-	});
-	JSON.parse(readFileSync(tmp, "utf8"));
-	let lastErr;
-	for (let attempt = 0; attempt < 3; attempt++) try {
-		renameSync(tmp, file);
-		return;
-	} catch (e) {
-		lastErr = e;
-	}
-	try {
-		unlinkSync(tmp);
-	} catch {}
-	throw lastErr;
+	JSON.parse(body);
+	writeFileAtomicSync(file, body, 384);
 }
 function defaultPoolDir(home = homedir()) {
 	if (process.env.DSH_STATE_DIR) return join(process.env.DSH_STATE_DIR, "agy-accounts");
@@ -4286,7 +4366,8 @@ var AccountPoolManager = class {
 		this.data.activeAccountIds = {
 			google: id,
 			anthropic: id,
-			openai: id
+			openai: id,
+			argon: id
 		};
 		this.data.lastActiveAccountId = id;
 		this.persist();
@@ -4647,27 +4728,27 @@ var AccountPoolManager = class {
 	getEarliestAvailableCountdown(family) {
 		const now = Date.now();
 		let earliest = null;
-		const bump = (at) => {
-			if (at === null || Number.isNaN(at) || at <= now) return;
-			if (earliest === null || at < earliest) earliest = at;
-		};
 		for (const acc of this.data.accounts) {
 			if (!acc.enabled || acc.authRequired) continue;
+			let readyAt = 0;
 			const cd = acc.cooldowns?.[family];
-			if (cd && cd.cooldownUntil > now) bump(cd.cooldownUntil);
+			if (cd && cd.cooldownUntil > now) readyAt = Math.max(readyAt, cd.cooldownUntil);
 			const quota = acc.quotas?.[family];
-			if (quota === void 0) continue;
-			const clearedAt = acc.quotaGateClearedAt?.[family];
-			if (clearedAt !== void 0 && (quota.updatedAt ?? 0) <= clearedAt) continue;
-			const drained5h = typeof quota.remainingFraction === "number" && quota.remainingFraction <= .1 && typeof quota.resetTime === "string" && Date.parse(quota.resetTime) > now;
-			const drainedWeekly = typeof quota.weeklyFraction === "number" && quota.weeklyFraction <= .05 && typeof quota.weeklyResetTime === "string" && Date.parse(quota.weeklyResetTime) > now;
-			if (drained5h || drainedWeekly) bump(this.nextQuotaResetAt(acc, family));
+			if (quota !== void 0) {
+				const clearedAt = acc.quotaGateClearedAt?.[family];
+				if (clearedAt === void 0 || (quota.updatedAt ?? 0) > clearedAt) {
+					const reset5h = typeof quota.resetTime === "string" ? Date.parse(quota.resetTime) : NaN;
+					if (typeof quota.remainingFraction === "number" && quota.remainingFraction <= .1 && Number.isFinite(reset5h) && reset5h > now) readyAt = Math.max(readyAt, reset5h);
+					const resetWeekly = typeof quota.weeklyResetTime === "string" ? Date.parse(quota.weeklyResetTime) : NaN;
+					if (typeof quota.weeklyFraction === "number" && quota.weeklyFraction <= .05 && Number.isFinite(resetWeekly) && resetWeekly > now) readyAt = Math.max(readyAt, resetWeekly);
+				}
+			}
+			if (readyAt > now && (earliest === null || readyAt < earliest)) earliest = readyAt;
 		}
 		return earliest !== null ? Math.max(0, earliest - now) : null;
 	}
 };
-//#endregion
-//#region src/host/net.ts
+// src/host/net.ts
 var import_undici = require_undici();
 const envAgent = new import_undici.EnvHttpProxyAgent();
 const perProxyAgents = /* @__PURE__ */ new Map();
@@ -4702,8 +4783,7 @@ function agyFetch(url, init = {}, proxyUrl) {
 		dispatcher: agentFor(proxyUrl)
 	});
 }
-//#endregion
-//#region src/host/oauth.ts
+// src/host/oauth.ts
 /** Public desktop OAuth client configuration from the attributed core source.
 * It is an application identity, not a user's access or refresh token.
 * Environment overrides must be supplied as a complete pair.
@@ -4878,7 +4958,14 @@ function startCallbackListener(timeoutMs = 3e5) {
 		rejectResult = reject;
 	});
 	const server = createServer((req, res) => {
-		const url = new URL(req.url ?? "/", "http://localhost");
+		let url;
+		try {
+			url = new URL(req.url ?? "/", "http://localhost");
+		} catch {
+			res.writeHead(400);
+			res.end("Bad request");
+			return;
+		}
 		if (url.pathname !== "/oauth-callback") {
 			res.writeHead(404);
 			res.end("Not found");
@@ -4901,7 +4988,10 @@ function startCallbackListener(timeoutMs = 3e5) {
 			})[ch] ?? ch)}</h2>`);
 			clearTimeout(timeout);
 			rejectResult(/* @__PURE__ */ new Error(`oauth error: ${oauthError}`));
-			setTimeout(() => server.close(), 1500);
+			setTimeout(() => {
+				server.closeAllConnections?.();
+				server.close();
+			}, 1500).unref?.();
 			return;
 		}
 		if (!code || !state) {
@@ -4919,7 +5009,10 @@ function startCallbackListener(timeoutMs = 3e5) {
 			code,
 			state
 		});
-		setTimeout(() => server.close(), 1500);
+		setTimeout(() => {
+			server.closeAllConnections?.();
+			server.close();
+		}, 1500).unref?.();
 	});
 	server.on("error", (error) => {
 		clearTimeout(timeout);
@@ -4928,8 +5021,10 @@ function startCallbackListener(timeoutMs = 3e5) {
 	server.listen(OAUTH_CALLBACK_PORT, "127.0.0.1");
 	const timeout = setTimeout(() => {
 		rejectResult(/* @__PURE__ */ new Error("timed out waiting for the OAuth callback"));
+		server.closeAllConnections?.();
 		server.close();
 	}, timeoutMs);
+	timeout.unref?.();
 	return {
 		result,
 		async close() {
@@ -4987,8 +5082,7 @@ function parsePastedCode(input) {
 	if (/^[\w\-/.%]+$/.test(text) && text.length >= 10) return { code: text };
 	return null;
 }
-//#endregion
-//#region src/host/credential-slot.ts
+// src/host/credential-slot.ts
 const SLOT_TARGET = "gemini:antigravity";
 const PRIMARY_STORE_FILE = ".primary-credential.json";
 /** Parse either agy's nested `{token:{…}}` shape or a flat `{access_token}` doc. */
@@ -5060,18 +5154,13 @@ function readTokenFileRaw(file) {
 		return null;
 	}
 }
-/** Atomic-ish replace: write a sibling temp file then rename over the target. */
+/** Atomic-ish replace: write a unique sibling temp file then rename over the target. */
 function writeFileAtomic(file, data) {
-	const tmp = file + ".tmp-" + process.pid + "-" + Date.now();
 	try {
 		mkdirSync(dirname(file), { recursive: true });
-		writeFileSync(tmp, data, { encoding: "utf8" });
-		renameSync(tmp, file);
+		writeFileAtomicSync(file, data);
 		return true;
 	} catch {
-		try {
-			unlinkSync(tmp);
-		} catch {}
 		return false;
 	}
 }
@@ -5279,13 +5368,18 @@ async function acquireCrossProcessSlotLock(baseDir, options = {}) {
 			acquiredAt: Date.now(),
 			holder: options.holder
 		};
-		const tempFile = lockFile + ".tmp-" + process.pid + "-" + Date.now();
+		let acquired = false;
 		try {
-			writeFileSync(tempFile, JSON.stringify(payload), {
+			writeFileSync(lockFile, JSON.stringify(payload), {
 				flag: "wx",
 				encoding: "utf8"
 			});
-			renameSync(tempFile, lockFile);
+			acquired = true;
+		} catch (err) {
+			const code = err?.code;
+			if (code !== "EEXIST" && code !== "EPERM" && code !== "EBUSY") throw err;
+		}
+		if (acquired) {
 			let released = false;
 			return () => {
 				if (released) return;
@@ -5293,14 +5387,11 @@ async function acquireCrossProcessSlotLock(baseDir, options = {}) {
 				try {
 					if (existsSync(lockFile)) {
 						const raw = readFileSync(lockFile, "utf8");
-						if (JSON.parse(raw).pid === process.pid) unlinkSync(lockFile);
+						const parsed = JSON.parse(raw);
+						if (parsed.pid === process.pid && parsed.acquiredAt === payload.acquiredAt) unlinkSync(lockFile);
 					}
 				} catch {}
 			};
-		} catch {
-			try {
-				unlinkSync(tempFile);
-			} catch {}
 		}
 		if (deadline > 0 && Date.now() >= deadline) throw new WaitTimeoutError("timed out waiting for cross-process slot lock");
 		await new Promise((r) => setTimeout(r, pollMs));
@@ -5309,7 +5400,7 @@ async function acquireCrossProcessSlotLock(baseDir, options = {}) {
 function defaultSlotIo() {
 	return {
 		platform: process.platform,
-		readSlot: () => readWindowsCredentialRaw(SLOT_TARGET),
+		readSlot: () => readWindowsCredentialRaw(SLOT_TARGET, 0),
 		writeSlot: (raw) => writeWindowsCredentialRaw(raw, SLOT_TARGET),
 		identify: identifyCredential
 	};
@@ -5840,8 +5931,7 @@ function findDuplicateCredentialIdentities(accounts, homeDir) {
 	});
 	return reports;
 }
-//#endregion
-//#region src/host/agy-log.ts
+// src/host/agy-log.ts
 /** Same home resolution quota.ts uses for per-account credential access. */
 function agyHomeDirFor(account) {
 	return account?.systemHome || !account?.dir ? homedir() : account.dir;
@@ -5872,10 +5962,16 @@ function readAgyRunLogText(homeDir, before) {
 	let names;
 	try {
 		if (!existsSync(dir)) return "";
-		names = readdirSync(dir).filter((f) => f.startsWith("cli-") && f.endsWith(".log") && !before.has(f)).map((f) => ({
-			f,
-			m: statSync(join(dir, f)).mtimeMs
-		})).sort((a, b) => b.m - a.m).slice(0, MAX_LOG_FILES).map((e) => e.f);
+		names = readdirSync(dir).filter((f) => f.startsWith("cli-") && f.endsWith(".log") && !before.has(f)).flatMap((f) => {
+			try {
+				return [{
+					f,
+					m: statSync(join(dir, f)).mtimeMs
+				}];
+			} catch {
+				return [];
+			}
+		}).sort((a, b) => b.m - a.m).slice(0, MAX_LOG_FILES).map((e) => e.f);
 	} catch {
 		return "";
 	}
@@ -5892,36 +5988,66 @@ function readAgyRunLogText(homeDir, before) {
 	}
 	return parts.join("\n");
 }
-//#endregion
-//#region src/common/atomic-write.ts
-let seq = 0;
-/** Unique temp path beside `file` (same directory, so rename stays atomic). */
-function atomicTmpPath(file) {
-	const rand = Math.random().toString(36).slice(2, 8);
-	return file + "." + process.pid + "." + (seq++).toString(36) + "." + rand + ".tmp";
-}
-/** Write `data` to `file` atomically; on any failure remove the temp file. */
-function writeFileAtomicSync(file, data) {
-	const tmp = atomicTmpPath(file);
+const MAX_ACTIVITY_SCAN_BYTES = 262144;
+/**
+* Check whether any `cli-*.log` created by THIS run (absent from `before`)
+* appended new model-generation activity (`streamGenerateContent`) since the
+* previous poll. Periodic keepalive calls (`loadCodeAssist` /
+* `fetchAvailableModels`) are intentionally ignored so a hung SSE stream
+* still times out on schedule while active background subagents/swarm keep
+* the watchdog alive.
+*/
+function hasFreshAgyModelActivity(homeDir, before, offsets) {
+	const dir = agyLogDir(homeDir);
+	let names;
 	try {
-		writeFileSync(tmp, data, "utf8");
-		renameSync(tmp, file);
-	} catch (err) {
-		try {
-			if (existsSync(tmp)) unlinkSync(tmp);
-		} catch {}
-		throw err;
+		if (!existsSync(dir)) return false;
+		names = readdirSync(dir).filter((f) => f.startsWith("cli-") && f.endsWith(".log") && !before.has(f));
+	} catch {
+		return false;
 	}
+	let active = false;
+	for (const name of names) {
+		const full = join(dir, name);
+		let size;
+		try {
+			size = statSync(full).size;
+		} catch {
+			continue;
+		}
+		const prev = offsets.get(name) ?? 0;
+		if (size < prev) {
+			offsets.set(name, size);
+			continue;
+		}
+		if (size === prev) continue;
+		const start = Math.max(prev, size - MAX_ACTIVITY_SCAN_BYTES);
+		const length = size - start;
+		let fd = null;
+		try {
+			fd = openSync(full, "r");
+			const buf = Buffer.allocUnsafe(length);
+			const read = readSync(fd, buf, 0, length, start);
+			if (read > 0) {
+				if (buf.subarray(0, read).toString("utf8").includes("streamGenerateContent")) active = true;
+			}
+			offsets.set(name, size);
+		} catch {} finally {
+			if (fd !== null) try {
+				closeSync(fd);
+			} catch {}
+		}
+	}
+	return active;
 }
-//#endregion
-//#region src/host/sessions.ts
+// src/host/sessions.ts
 var SessionStore = class {
-	file;
 	data = {};
 	/** Keys written by THIS process since the last persist. */
 	dirty = /* @__PURE__ */ new Set();
 	/** Keys deleted by THIS process since the last persist. */
 	removed = /* @__PURE__ */ new Set();
+	file;
 	constructor(file) {
 		this.file = file;
 		this.load();
@@ -5988,7 +6114,7 @@ var SessionStore = class {
 	persist() {
 		try {
 			mkdirSync(dirname(this.file), { recursive: true });
-			let merged = {};
+			let merged = { ...this.data };
 			if (this.dirty.size > 0 || this.removed.size > 0) try {
 				if (existsSync(this.file)) {
 					const onDisk = JSON.parse(readFileSync(this.file, "utf8"));
@@ -6007,8 +6133,7 @@ var SessionStore = class {
 		} catch {}
 	}
 };
-//#endregion
-//#region src/host/agy-db.ts
+// src/host/agy-db.ts
 const execFileAsync = promisify(execFile);
 let AGY_DB_DIR = join(homedir(), ".gemini", "antigravity-cli", "conversations");
 /**
@@ -6064,8 +6189,8 @@ const TOOL_STEP_TYPES = /* @__PURE__ */ new Set([
 	139
 ]);
 const MAX_CACHE_AGE_MS = 3e5;
-let cache = null;
-let cacheTime = 0;
+const caches = /* @__PURE__ */ new Map();
+const loadInFlights = /* @__PURE__ */ new Map();
 /**
 * Failure backoff state. Without it, a missing `sqlite3` binary (or an
 * oversized/locked DB) made EVERY step event re-spawn sqlite3: the empty
@@ -6079,7 +6204,6 @@ let lastFailureAt = 0;
 let failureWindowMs = 0;
 let warnedUnavailable = false;
 /** In-flight loader: parallel readFullToolArgs/readStepThoughts share one spawn. */
-let loadInFlight = null;
 /** agy conversation ids are path-safe tokens; reject anything else before join(). */
 const SAFE_CONVERSATION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 function isSafeConversationId(id) {
@@ -6290,9 +6414,11 @@ async function loadAgyDbData(conversationId, accountHome) {
 	try {
 		const sql = `SELECT idx, step_type, hex(step_payload) AS payload_hex FROM steps WHERE (step_type IN (5,7,8,9,14,15,17,21,33,101,132,138,139)) AND length(step_payload) > 20`;
 		let lines = null;
+		let lastErr = null;
 		try {
 			lines = await queryViaNodeSqlite(dbPath, sql);
-		} catch {
+		} catch (err) {
+			lastErr = err;
 			try {
 				const { stdout } = await execFileAsync("sqlite3", [
 					"-cmd",
@@ -6307,11 +6433,12 @@ async function loadAgyDbData(conversationId, accountHome) {
 					maxBuffer: 26214400
 				});
 				lines = stdout.split("\n");
-			} catch {
+			} catch (cliErr) {
+				lastErr = cliErr;
 				lines = null;
 			}
 		}
-		if (lines === null) throw new Error("no sqlite reader available (node:sqlite and sqlite3 CLI both failed)");
+		if (lines === null) throw lastErr instanceof Error ? lastErr : /* @__PURE__ */ new Error("no sqlite reader available (node:sqlite and sqlite3 CLI both failed)");
 		for (const line of lines) {
 			const firstPipe = line.indexOf("|");
 			if (firstPipe < 0) continue;
@@ -6477,66 +6604,60 @@ async function loadCached(conversationId, accountHome) {
 	const now = Date.now();
 	if (lastFailureAt !== 0 && now - lastFailureAt < failureWindowMs) return;
 	const key = conversationId + "|" + (accountHome ?? "");
-	if (loadInFlight !== null && loadInFlight.key === key) {
-		await loadInFlight.promise;
+	const existing = loadInFlights.get(key);
+	if (existing !== void 0) {
+		await existing;
 		return;
 	}
-	const promise = loadAgyDbData(conversationId, accountHome);
-	loadInFlight = {
-		key,
-		promise
-	};
+	const prevFailureAt = lastFailureAt;
+	const promise = (async () => {
+		const data = await loadAgyDbData(conversationId, accountHome);
+		if (lastFailureAt !== prevFailureAt && lastFailureAt !== 0 && caches.has(key)) return;
+		caches.set(key, {
+			data: {
+				conversationId,
+				steps: data.steps,
+				thoughts: data.thoughts,
+				checkedSteps: data.seenSteps,
+				loaded: true
+			},
+			cachedAt: now
+		});
+	})();
+	loadInFlights.set(key, promise);
 	try {
-		const data = await promise;
-		cache = {
-			conversationId,
-			steps: data.steps,
-			thoughts: data.thoughts,
-			checkedSteps: data.seenSteps,
-			loaded: true
-		};
-		cacheTime = now;
+		await promise;
 	} finally {
-		if (loadInFlight !== null && loadInFlight.promise === promise) loadInFlight = null;
+		if (loadInFlights.get(key) === promise) loadInFlights.delete(key);
 	}
 }
-/**
-* Read the full tool parameter object for a given step index from the agy
-* conversation database. Returns null when the DB is unavailable or does
-* not contain the requested step.
-*
-* Results are cached per conversationId for up to 5 minutes to avoid
-* repeated DB reads within the same session.
-*/
 async function readFullToolArgs(conversationId, stepIndex, accountHome) {
 	if (!isSafeConversationId(conversationId)) return null;
+	const key = conversationId + "|" + (accountHome ?? "");
 	const now = Date.now();
-	if (cache?.conversationId === conversationId && cache.loaded && now - cacheTime < MAX_CACHE_AGE_MS) {
-		const cached = cache.steps.get(stepIndex);
+	const entry = caches.get(key);
+	if (entry !== void 0 && entry.data.loaded && now - entry.cachedAt < MAX_CACHE_AGE_MS) {
+		const cached = entry.data.steps.get(stepIndex);
 		if (cached !== void 0) return cached;
-		if (cache.checkedSteps.has(stepIndex) && now - cacheTime < 500) return null;
+		if (entry.data.checkedSteps.has(stepIndex) && now - entry.cachedAt < 500) return null;
 	}
 	await loadCached(conversationId, accountHome);
-	return cache?.steps.get(stepIndex) ?? null;
+	return caches.get(key)?.data.steps.get(stepIndex) ?? null;
 }
-/**
-* Read the full thought/reasoning text for a given step index from the agy
-* conversation database. Returns null when the DB is unavailable or the
-* step does not contain thought text.
-*/
 async function readStepThoughts(conversationId, stepIndex, accountHome) {
 	if (!isSafeConversationId(conversationId)) return null;
+	const key = conversationId + "|" + (accountHome ?? "");
 	const now = Date.now();
-	if (cache?.conversationId === conversationId && cache.loaded && now - cacheTime < MAX_CACHE_AGE_MS) {
-		const cached = cache.thoughts.get(stepIndex);
+	const entry = caches.get(key);
+	if (entry !== void 0 && entry.data.loaded && now - entry.cachedAt < MAX_CACHE_AGE_MS) {
+		const cached = entry.data.thoughts.get(stepIndex);
 		if (cached !== void 0) return cached;
-		if (cache.checkedSteps.has(stepIndex) && now - cacheTime < 500) return null;
+		if (entry.data.checkedSteps.has(stepIndex) && now - entry.cachedAt < 500) return null;
 	}
 	await loadCached(conversationId, accountHome);
-	return cache?.thoughts.get(stepIndex) ?? null;
+	return caches.get(key)?.data.thoughts.get(stepIndex) ?? null;
 }
-//#endregion
-//#region src/host/adapter.ts
+// src/host/adapter.ts
 /**
 * True for a tool-result message across dsh-llm schema revisions.
 *
@@ -7040,7 +7161,6 @@ const PREWARM_RETRY_MS = 3e3;
 /** Give up after this many retries (the conversation never went quiet). */
 const PREWARM_MAX_RETRIES = 6;
 var AgyAdapter = class AgyAdapter extends LlmAdapter {
-	deps;
 	recentlyCompactedSessions = /* @__PURE__ */ new Map();
 	/**
 	* Models agy has refused `--effort` for (issue #67). Seeded from the host's
@@ -7232,6 +7352,15 @@ var AgyAdapter = class AgyAdapter extends LlmAdapter {
 	*/
 	networkStreak = /* @__PURE__ */ new Map();
 	static NETWORK_STREAK_WINDOW_MS = 6e5;
+	/**
+	* sessionKey -> non-account-scoped continuation retries claimed in window.
+	* Prevents a settled TIMEOUT / PROCESS_EXIT / INVALID_OUTPUT (or manual-mode
+	* NETWORK / OVERLOADED) continuation from being replayed verbatim on every
+	* DSH retry instead of re-running the step.
+	*/
+	nonAccountRetryBudget = /* @__PURE__ */ new Map();
+	static NON_ACCOUNT_RETRY_MAX = 3;
+	deps;
 	constructor(deps) {
 		super();
 		this.deps = deps;
@@ -7313,6 +7442,27 @@ var AgyAdapter = class AgyAdapter extends LlmAdapter {
 		const count = fresh ? 0 : prev.count;
 		if (count >= max) return false;
 		this.failoverBudget.set(sessionKey, {
+			count: count + 1,
+			firstAt: fresh ? now : prev.firstAt
+		});
+		return true;
+	}
+	/**
+	* Claim one bounded continuation retry for a settled non-account-scoped
+	* retryable failure (TIMEOUT / PROCESS_EXIT / INVALID_OUTPUT, or NETWORK /
+	* OVERLOADED in manual mode) so DSH's retry re-runs instead of replaying the
+	* dead recording verbatim.
+	*/
+	claimNonAccountRetry(sessionKey, code) {
+		if (code === void 0) return false;
+		const manual = this.deps.pool?.getPoolData().mode === "manual";
+		if (!(code === Err.TIMEOUT || code === Err.PROCESS_EXIT || code === Err.INVALID_OUTPUT || manual && (code === Err.NETWORK || code === Err.OVERLOADED))) return false;
+		const now = Date.now();
+		const prev = this.nonAccountRetryBudget.get(sessionKey);
+		const fresh = prev === void 0 || now - prev.firstAt > AgyAdapter.FAILOVER_WINDOW_MS;
+		const count = fresh ? 0 : prev.count;
+		if (count >= AgyAdapter.NON_ACCOUNT_RETRY_MAX) return false;
+		this.nonAccountRetryBudget.set(sessionKey, {
 			count: count + 1,
 			firstAt: fresh ? now : prev.firstAt
 		});
@@ -7597,22 +7747,25 @@ var AgyAdapter = class AgyAdapter extends LlmAdapter {
 		if (continuation !== null) {
 			const rec = this.deps.runs.get(continuation.runId);
 			const deadFailure = rec !== void 0 && rec.isSettled ? rec.failureInfo : null;
-			if (rec !== void 0 && !(deadFailure !== null && this.claimFailover(sessionKey, deadFailure.code))) {
+			const retryAsAccountFailover = deadFailure !== null && this.claimFailover(sessionKey, deadFailure.code);
+			const retryAsNonAccount = deadFailure !== null && !retryAsAccountFailover && this.claimNonAccountRetry(sessionKey, deadFailure.code);
+			if (rec !== void 0 && !retryAsAccountFailover && !retryAsNonAccount) {
 				yield* this.driveSpan(rec, continuation.eventIndex + 1, hasToolSupport, isCodeMode, goalContext, supportsGoalUpdate, supportsPlanExit, options.signal);
 				return;
 			}
 			if (rec !== void 0) {
 				this.deps.runs.forget(continuation.runId);
-				this.warnOnce("dead-continuation:" + continuation.runId, "agy run " + continuation.runId + " settled in " + (deadFailure?.code ?? "") + " — retrying this step instead of replaying it" + (deadFailure?.code === Err.NETWORK && this.sharesSingleEgress() ? " on the same account (shared egress)" : " on another account"));
+				this.warnOnce("dead-continuation:" + continuation.runId, "agy run " + continuation.runId + " settled in " + (deadFailure?.code ?? "") + " — retrying this step instead of replaying it" + (retryAsNonAccount ? " (fresh run)" : deadFailure?.code === Err.NETWORK && this.sharesSingleEgress() ? " on the same account (shared egress)" : " on another account"));
 			} else this.warnOnce("stale-continuation:" + continuation.runId, "agy run " + continuation.runId + " is no longer available in memory (server restarted?) — falling back to fresh turn prompt assembly");
 		}
 		const catalog = this.deps.catalog.get();
 		const rawModel = options.model;
 		const model = resolveModelSlug(rawModel);
 		const entry = findEntry(catalog, model);
-		const isGemini = (model === "" ? cfg.defaultModel : model).toLowerCase().startsWith("gemini");
+		const modelLower = (model === "" ? cfg.defaultModel : model).toLowerCase();
+		const isEffortCapable = modelLower.startsWith("gemini") || modelLower.startsWith("argon") || /^claude-(?:sonnet|opus)-5-5$/.test(modelLower);
 		let effort;
-		if (isGemini && !suppressEffort) {
+		if (isEffortCapable && !suppressEffort) {
 			if (this.isEffortUnsupported(model)) effort = void 0;
 			else if (isAux && !isTranslate) effort = "low";
 			else if (options.reasoningEffort !== void 0) {
@@ -7714,8 +7867,22 @@ var AgyAdapter = class AgyAdapter extends LlmAdapter {
 				const signedOut = accounts.filter((a) => a.authRequired === true).length;
 				const countdown = pool.getEarliestAvailableCountdown?.(family) ?? pool.getEarliestResetCountdown(family);
 				if (countdown !== null && countdown > 0 && countdown <= 2e4) {
-					await new Promise((r) => setTimeout(r, countdown + 250));
-					account = pool.selectAccount(family) ?? void 0;
+					await new Promise((resolve) => {
+						if (options.signal?.aborted) {
+							resolve();
+							return;
+						}
+						const onAbort = () => {
+							clearTimeout(t);
+							resolve();
+						};
+						const t = setTimeout(() => {
+							options.signal?.removeEventListener("abort", onAbort);
+							resolve();
+						}, countdown + 250);
+						options.signal?.addEventListener("abort", onAbort, { once: true });
+					});
+					if (!options.signal?.aborted) account = pool.selectAccount(family) ?? void 0;
 				}
 				if (!account) {
 					let why;
@@ -7944,37 +8111,41 @@ var AgyAdapter = class AgyAdapter extends LlmAdapter {
 		let streamCid = null;
 		const openToolKeys = /* @__PURE__ */ new Set();
 		const openToolSince = /* @__PURE__ */ new Map();
+		const activeSubagentKeys = /* @__PURE__ */ new Set();
+		let asyncWorkDispatched = false;
+		const runLogOffsets = /* @__PURE__ */ new Map();
 		const longToolIdleMinutes = cfg.longToolIdleMinutes > 0 ? cfg.longToolIdleMinutes : 0;
 		const printTimeoutMinutes = Math.max(longToolIdleMinutes > 0 ? longToolIdleMinutes : 240, Math.ceil(cfg.timeoutMs / 6e4));
 		const longToolIdleMs = longToolIdleMinutes > 0 ? longToolIdleMinutes * 6e4 : cfg.timeoutMs;
 		let runningProc = null;
 		/**
-		* True once agy produced ANY output for this run. A run that has already
-		* emitted events is demonstrably alive and authenticated; a silent gap
-		* after that is a long model/tool phase, not a dead process. The idle
-		* watchdog used to kill those at the 10-minute default — 12 of the 37
-		* failures in one week of this user's logs were exactly
-		* "agy run was idle for 600000ms without output", each one costing the
-		* whole turn and a resend. Before the first event the strict budget stays:
-		* that is the genuinely wedged/unreachable-Google shape.
+		* True once agy produced ANY non-garbage event for this run.
 		*/
 		let sawAnyEvent = false;
-		/** Timestamp of the most recent stdout line — drives the silence heartbeat. */
+		/** Timestamp of the most recent event — drives the silence heartbeat. */
 		let lastOutputAt = 0;
 		/**
 		* Generation-phase silence budget: after the first event but with NO open
-		* tool step, a hung SSE stream (quota-wall stalls hang instead of
-		* returning a 429 — observed 2026-10-17 01:17: the last
-		* streamGenerateContent simply never answered) used to sit for the full
-		* 240-minute long-tool budget because "sawAnyEvent" upgraded it. Long
-		* silence is only legitimate while a TOOL is running; bare generation
-		* gets a bounded floor so the turn can fail, classify and rotate.
+		* tool/subagent step, a hung SSE stream (quota-wall stalls hang instead of
+		* returning a 429) gets a bounded floor so the turn can fail, classify and
+		* rotate.
 		*/
 		const generationIdleMs = Math.max(cfg.timeoutMs, 9e5);
+		let currentIdleBudgetMs = cfg.timeoutMs;
 		const applyToolIdleBudget = () => {
-			runningProc?.noteActivity(openToolKeys.size > 0 ? longToolIdleMs : generationIdleMs);
+			if (openToolKeys.size > 0 || activeSubagentKeys.size > 0) currentIdleBudgetMs = longToolIdleMs;
+			else if (sawAnyEvent) currentIdleBudgetMs = generationIdleMs;
+			else currentIdleBudgetMs = cfg.timeoutMs;
+			runningProc?.noteActivity(currentIdleBudgetMs);
 		};
-		const TOOL_HEARTBEAT_MS = 3e5;
+		const isTerminalState = (state, tool) => state === "DONE" || state === "ERROR" || state === "COMPLETED" || state === "CANCELLED" || state === "FAILED" || state === "SKIPPED" || state === void 0 && tool !== void 0 && (tool.output !== void 0 || tool.error !== void 0);
+		const isAsyncDispatchTool = (name, output) => {
+			const n = name.toLowerCase();
+			if (n === "invoke_subagent" || n === "swarm" || n === "schedule" || n === "run_workflow") return true;
+			if (typeof output === "string" && /Created the following subagent|running as a background task|"status"\s*:\s*"added"/i.test(output)) return true;
+			return false;
+		};
+		const TOOL_HEARTBEAT_MS = Math.min(3e5, Math.max(6e4, Math.floor(generationIdleMs / 3)));
 		let toolHeartbeat = null;
 		const stopToolHeartbeat = () => {
 			if (toolHeartbeat !== null) {
@@ -7985,15 +8156,25 @@ var AgyAdapter = class AgyAdapter extends LlmAdapter {
 		const startToolHeartbeat = () => {
 			if (toolHeartbeat !== null) return;
 			toolHeartbeat = setInterval(() => {
-				if (openToolKeys.size === 0 && !sawAnyEvent) {
+				if (openToolKeys.size === 0 && activeSubagentKeys.size === 0 && !sawAnyEvent) {
 					stopToolHeartbeat();
 					return;
+				}
+				if (openToolKeys.size === 0 && activeSubagentKeys.size === 0 && asyncWorkDispatched) {
+					if (hasFreshAgyModelActivity(runLogHome, runLogsBefore, runLogOffsets)) {
+						lastOutputAt = Date.now();
+						runningProc?.noteActivity(currentIdleBudgetMs);
+						const budgetMins = Math.max(1, Math.round(currentIdleBudgetMs / 6e4));
+						this.deps.log?.("agy background subagents still active: fresh model activity in cli log (idle budget " + budgetMins + "m) — keeping run alive");
+						return;
+					}
 				}
 				let oldest = Date.now();
 				for (const startedAt of openToolSince.values()) if (startedAt < oldest) oldest = startedAt;
 				if (openToolKeys.size === 0 && lastOutputAt > 0) oldest = lastOutputAt;
 				const mins = Math.max(1, Math.round((Date.now() - oldest) / 6e4));
-				this.deps.log?.(openToolKeys.size > 0 ? "agy tool step still running: " + openToolKeys.size + " open, oldest " + mins + "m (idle budget " + Math.round(longToolIdleMs / 6e4) + "m) — the turn is waiting on agy" : "agy run still working: no new output for " + mins + "m (idle budget " + Math.round(longToolIdleMs / 6e4) + "m) — the turn is waiting on agy; press Stop to cancel");
+				const budgetMins = Math.max(1, Math.round(currentIdleBudgetMs / 6e4));
+				this.deps.log?.(openToolKeys.size > 0 || activeSubagentKeys.size > 0 ? "agy tool/subagent step still running: " + openToolKeys.size + " tool(s), " + activeSubagentKeys.size + " subagent(s), oldest " + mins + "m (idle budget " + budgetMins + "m) — the turn is waiting on agy" : "agy run still working: no new output for " + mins + "m (idle budget " + budgetMins + "m) — the turn is waiting on agy; press Stop to cancel");
 			}, TOOL_HEARTBEAT_MS);
 			toolHeartbeat.unref?.();
 		};
@@ -8134,7 +8315,11 @@ var AgyAdapter = class AgyAdapter extends LlmAdapter {
 			this.clearInFlightPrompt(sessionKey, prompt);
 			throw e;
 		} finally {
-			if (!dispatchSettled) abandonedDuringDispatch = true;
+			stopDispatchHeartbeat();
+			if (!dispatchSettled) {
+				abandonedDuringDispatch = true;
+				this.clearInFlightPrompt(sessionKey, prompt);
+			}
 		}
 		stopDispatchHeartbeat();
 		let slotHandoff = null;
@@ -8242,16 +8427,28 @@ var AgyAdapter = class AgyAdapter extends LlmAdapter {
 				log: (msg) => this.deps.log?.(msg)
 			});
 			const handleLine = (line) => {
-				sawAnyEvent = true;
-				slotHandoff?.onFirstEvent();
-				lastOutputAt = Date.now();
-				startToolHeartbeat();
-				applyToolIdleBudget();
 				for (const ev of parser.feed(line + "\n")) {
+					if (ev.kind !== "garbage") {
+						sawAnyEvent = true;
+						slotHandoff?.onFirstEvent();
+						lastOutputAt = Date.now();
+						startToolHeartbeat();
+						applyToolIdleBudget();
+					}
 					if (ev.kind === "init" && ev.conversationId) streamCid = ev.conversationId;
 					if (ev.kind === "result" && ev.conversationId !== "") streamCid = ev.conversationId;
+					if (ev.kind === "step" && ev.stepKind === "subagent") {
+						if (!isTerminalState(ev.state)) {
+							if (!activeSubagentKeys.has(ev.stepKey)) {
+								activeSubagentKeys.add(ev.stepKey);
+								applyToolIdleBudget();
+								startToolHeartbeat();
+							}
+						} else if (activeSubagentKeys.delete(ev.stepKey)) applyToolIdleBudget();
+					}
 					if (ev.kind === "step" && ev.stepKind === "tool" && ev.tool) {
-						if (!(ev.state === "DONE" || ev.state === "ERROR" || ev.state === void 0 && (ev.tool.output !== void 0 || ev.tool.error !== void 0))) {
+						if (isAsyncDispatchTool(ev.tool.name, ev.tool.output)) asyncWorkDispatched = true;
+						if (!isTerminalState(ev.state, ev.tool)) {
 							if (!openToolKeys.has(ev.stepKey)) {
 								openToolKeys.add(ev.stepKey);
 								openToolSince.set(ev.stepKey, Date.now());
@@ -8261,7 +8458,7 @@ var AgyAdapter = class AgyAdapter extends LlmAdapter {
 						} else if (openToolKeys.delete(ev.stepKey)) {
 							openToolSince.delete(ev.stepKey);
 							applyToolIdleBudget();
-							if (openToolKeys.size === 0) stopToolHeartbeat();
+							if (openToolKeys.size === 0 && activeSubagentKeys.size === 0 && !asyncWorkDispatched) stopToolHeartbeat();
 						}
 					}
 					rec.append(ev);
@@ -8316,6 +8513,8 @@ var AgyAdapter = class AgyAdapter extends LlmAdapter {
 			stopToolHeartbeat();
 			openToolKeys.clear();
 			openToolSince.clear();
+			activeSubagentKeys.clear();
+			openToolSince.clear();
 			if (this.activeRuns.get(sessionKey) === rec) this.activeRuns.delete(sessionKey);
 			this.clearInFlightPrompt(sessionKey, prompt);
 			for (const ev of parser.flush()) {
@@ -8352,7 +8551,7 @@ var AgyAdapter = class AgyAdapter extends LlmAdapter {
 			else if (outcome.timedOut) failure = {
 				kind: "error",
 				code: Err.TIMEOUT,
-				message: "agy run was idle for " + cfg.timeoutMs + "ms without output" + (silentTimeout ? " — agy never emitted a single event; it is likely unable to reach Google (check proxy/network). 无法连接 Google，请检查代理或网络配置" : "")
+				message: "agy run was idle for " + currentIdleBudgetMs + "ms without output" + (silentTimeout ? " — agy never emitted a single event; it is likely unable to reach Google (check proxy/network). 无法连接 Google，请检查代理或网络配置" : "")
 			};
 			else if (!consumable) {
 				if (sawAuthFailure(parser, outcome)) failure = transportFailure ? {
@@ -8451,7 +8650,7 @@ var AgyAdapter = class AgyAdapter extends LlmAdapter {
 					else this.deps.pool?.markAuthRequired(account.id, failure.message);
 				}
 				const staleConversation = failure.code === Err.AUTH || failure.message !== "" && /conversation.*(not found|invalid|not recognized|expired|does not exist)|session.*(expired|invalid)/i.test(failure.message);
-				const interruptedTurn = failure.kind === "aborted" || outcome.timedOut === true;
+				const interruptedTurn = failure.kind === "aborted" || outcome.timedOut === true || outcome.capped === true;
 				if (persistBinding && sessionAccountKey !== "" && staleConversation) this.deps.store.delete(sessionAccountKey);
 				else if (persistBinding && sessionAccountKey !== "" && !superseded) {
 					const finalId = binding !== void 0 ? binding.conversationId : conversationId;
@@ -8523,10 +8722,12 @@ var AgyAdapter = class AgyAdapter extends LlmAdapter {
 	async *driveSpanBody(rec, from, cutOnTool, useCodeWrapper, goalContext, supportsGoalUpdate, supportsPlanExit, signal, compactionNotice) {
 		const queue = new ChunkQueue();
 		let abortedLocally = false;
+		let mapper = null;
 		const onAbort = () => {
 			abortedLocally = true;
 			rec.requestAbort?.();
-			queue.push({
+			if (mapper !== null && !mapper.isFinished) for (const ch of mapper.emitFailure("aborted", "ABORTED", "agy run aborted by caller")) queue.push(ch);
+			else queue.push({
 				type: "finish",
 				reason: {
 					kind: "aborted",
@@ -8543,7 +8744,7 @@ var AgyAdapter = class AgyAdapter extends LlmAdapter {
 			const resolved = /* @__PURE__ */ new Map();
 			const resolvedThoughts = /* @__PURE__ */ new Map();
 			rec.conversationId;
-			const mapper = new EventMapper({
+			mapper = new EventMapper({
 				runId: rec.runId,
 				cutOnTool,
 				initialSawText: rec.sawTextBefore(from),
@@ -8655,6 +8856,7 @@ var AgyAdapter = class AgyAdapter extends LlmAdapter {
 		try {
 			yield* queue.drain();
 		} finally {
+			abortedLocally = true;
 			signal?.removeEventListener("abort", onAbort);
 		}
 	}
@@ -8685,8 +8887,7 @@ function detectContinuation(messages) {
 	if (callId === null) return null;
 	return parseMirrorCallId(callId);
 }
-//#endregion
-//#region src/host/oneshot.ts
+// src/host/oneshot.ts
 /** Per-file inline cap; larger files are truncated. */
 const INLINE_MAX_BYTES = 262144;
 /** Truncate a buffer to <= max bytes without splitting a UTF-8 code point. */
@@ -8863,8 +9064,7 @@ async function runAgyOnce(deps, req) {
 		durationMs: outcome.durationMs
 	};
 }
-//#endregion
-//#region src/host/ask-tool.ts
+// src/host/ask-tool.ts
 const ALIASES = {
 	flash: "gemini",
 	pro: "gemini",
@@ -8994,13 +9194,10 @@ function defineAgyAskTool(deps) {
 		}
 	});
 }
-//#endregion
-//#region src/host/auth.ts
+// src/host/auth.ts
 const URL_WAIT_MS = 2e4;
 const CODE_SETTLE_MS = 9e4;
 var AuthHelper = class {
-	bin;
-	preemptAutoUpdate;
 	state = { phase: "idle" };
 	probe = null;
 	capturedUrl = null;
@@ -9012,6 +9209,8 @@ var AuthHelper = class {
 	beginSeq = 0;
 	signedInCache = null;
 	signedInFlight = null;
+	bin;
+	preemptAutoUpdate;
 	constructor(bin, preemptAutoUpdate = () => true) {
 		this.bin = bin;
 		this.preemptAutoUpdate = preemptAutoUpdate;
@@ -9278,8 +9477,7 @@ var AuthHelper = class {
 		this.state = { phase: "idle" };
 	}
 };
-//#endregion
-//#region src/host/diagnostics.ts
+// src/host/diagnostics.ts
 /**
 * Redact user:pass credentials from a proxy URL for display in command output
 * and reports. The full URL (with embedded credentials) stays in config only.
@@ -9302,7 +9500,7 @@ function redactProxyUrl(url) {
 function redactLine(line) {
 	let out = line;
 	out = out.replace(/https:\/\/accounts\.google\.com\/\S+/g, "<auth-url-redacted>");
-	out = out.replace(/\b[0-9]{4,}\//g, "4/<code-redacted>");
+	out = out.replace(/\b4\/[A-Za-z0-9._-]{10,}\b/g, "4/<code-redacted>");
 	out = out.replace(/ya29\.[A-Za-z0-9._-]+/g, "<oauth-token-redacted>");
 	out = out.replace(/Bearer\s+\S+/gi, "Bearer <redacted>");
 	out = out.replace(/\b1\/\/0[A-Za-z0-9._-]{10,}/g, "<oauth-refresh-token-redacted>");
@@ -9331,6 +9529,7 @@ function writeDoctorReport(deps) {
 		extraArgs: cfg.extraArgs.length
 	};
 	if (typeof cfgDump.proxyUrl === "string" && cfgDump.proxyUrl !== "") cfgDump.proxyUrl = redactProxyUrl(cfgDump.proxyUrl);
+	if (typeof cfgDump.directProxyUrl === "string" && cfgDump.directProxyUrl !== "") cfgDump.directProxyUrl = redactProxyUrl(cfgDump.directProxyUrl);
 	lines.push("- plugin config: " + JSON.stringify(cfgDump));
 	lines.push("- catalog: " + cat.source + " — " + cat.models.length + " models" + (cat.lastError === void 0 ? "" : " — error: " + cat.lastError));
 	for (const m of cat.models) lines.push("  - " + m.id + (m.efforts ? " [" + m.efforts.join("/") + "]" : ""));
@@ -9365,8 +9564,7 @@ function writeDoctorReport(deps) {
 	} catch {}
 	return file;
 }
-//#endregion
-//#region src/host/commands.ts
+// src/host/commands.ts
 const HELP$1 = [
 	"**/agy** — Antigravity (agy CLI) bridge",
 	"- `/agy status` — binary, version, auth, mode, catalog, bindings",
@@ -9801,8 +9999,7 @@ function err$1(text) {
 		text
 	};
 }
-//#endregion
-//#region src/host/translate.ts
+// src/host/translate.ts
 /** Durable record type written to the session log (grammar: `plugin:` + lowercase segments). */
 const TRANSLATION_RECORD_TYPE = "plugin:agy-link/translation";
 /** Bounded in-memory cache: one entry per (model, effort, language, source text). */
@@ -10229,7 +10426,6 @@ function delay(ms, signal) {
 * functions so the command, the auto hook and the button share one logic.
 */
 var TranslationService = class {
-	deps;
 	cache = /* @__PURE__ */ new Map();
 	inflight = /* @__PURE__ */ new Map();
 	pending = /* @__PURE__ */ new Map();
@@ -10237,6 +10433,7 @@ var TranslationService = class {
 	last = null;
 	count = 0;
 	cacheHits = 0;
+	deps;
 	constructor(deps) {
 		this.deps = deps;
 	}
@@ -10287,6 +10484,7 @@ var TranslationService = class {
 			const running = this.inflight.get(key);
 			if (running !== void 0) return running;
 		}
+		if (req.force === true) return this.runChunked(text, target, language, signal, req.sessionId);
 		const task = this.runChunked(text, target, language, signal, req.sessionId).finally(() => {
 			this.inflight.delete(key);
 		});
@@ -10558,7 +10756,7 @@ var TranslationService = class {
 			this.deps.log?.("auto-translate failed: " + (e instanceof Error ? e.message : String(e)));
 			return null;
 		} finally {
-			this.pending.delete(sessionId);
+			if (this.pending.get(sessionId)?.turn === turn) this.pending.delete(sessionId);
 		}
 	}
 	async appendRecord(sessionId, turn, answer, res) {
@@ -10599,8 +10797,7 @@ function sameModel(a, b) {
 	const norm = (s) => s.trim().toLowerCase().replace(/^.*\//, "");
 	return norm(a) === norm(b);
 }
-//#endregion
-//#region src/host/tsl-command.ts
+// src/host/tsl-command.ts
 const HELP = [
 	"**/tsl** — 用 Gemini 把当前会话的输出翻成人话（默认 `gemini-3.8-flash` · high）",
 	"- `/tsl` — 翻译当前会话**最后一个已完成回合**，并在该回复下方生成译文卡片",
@@ -10751,17 +10948,16 @@ async function handle(deps, invocation) {
 		return err("翻译失败：" + (e instanceof Error ? e.message : String(e)));
 	}
 }
-//#endregion
-//#region src/host/pool-auth.ts
+// src/host/pool-auth.ts
 const DONE_STATUS_TTL_MS = 3e4;
 var PoolAuthFlow = class {
-	pool;
-	quota;
-	log;
 	flow = null;
 	statusValue = { phase: "idle" };
 	doneResetTimer = null;
 	open;
+	pool;
+	quota;
+	log;
 	constructor(pool, quota, log = () => {}, deps = {}) {
 		this.pool = pool;
 		this.quota = quota;
@@ -10807,7 +11003,7 @@ var PoolAuthFlow = class {
 			listener = null;
 		}
 		const mode = listener ? "auto" : "manual";
-		const browserOpened = await this.open(url);
+		this.flow = null;
 		const active = {
 			...flow,
 			verifier,
@@ -10817,6 +11013,14 @@ var PoolAuthFlow = class {
 			listener
 		};
 		this.flow = active;
+		const browserOpened = await this.open(url);
+		if (this.flow !== active) {
+			if (listener) await listener.close().catch(() => void 0);
+			return {
+				ok: false,
+				...this.statusValue
+			};
+		}
 		this.setStatus({
 			phase: "waiting",
 			stagingId: active.stagingId,
@@ -10907,17 +11111,19 @@ var PoolAuthFlow = class {
 		this.setStatus({ phase: "exchanging" });
 		try {
 			const tokens = await exchangeCode(code, flow.verifier, flow.proxyUrl);
+			if (this.flow !== flow) return;
 			const tokenFile = writeAgyTokenFile(flow.dir, tokens);
 			if (flow.primary && process.platform === "win32") try {
 				writeWindowsCredentialRaw(readFileSync(tokenFile, "utf8"), "gemini:antigravity");
 			} catch {}
 			const email = await fetchUserEmail(tokens.access_token, flow.proxyUrl);
+			if (this.flow !== flow) return;
 			if (flow.primary && process.platform === "win32") try {
 				writePrimaryCredential({
 					raw: readFileSync(tokenFile, "utf8"),
 					email,
 					savedAt: Date.now()
-				});
+				}, this.pool.dir);
 			} catch {}
 			if (flow.primary) {
 				const primary = this.pool.getAccount("acc_primary") ?? this.pool.getAccounts().find((a) => a.systemHome) ?? this.pool.getAccounts()[0];
@@ -10947,6 +11153,7 @@ var PoolAuthFlow = class {
 				code: "account_activated"
 			});
 		} catch (err) {
+			if (this.flow !== flow) return;
 			this.fail("exchange_failed", err);
 		}
 	}
@@ -10979,8 +11186,7 @@ var PoolAuthFlow = class {
 		if (!flow.primary) this.pool.cleanupStagingSlot(flow.dir);
 	}
 };
-//#endregion
-//#region src/host/agy-usage.ts
+// src/host/agy-usage.ts
 function num(v) {
 	return typeof v === "number" && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : void 0;
 }
@@ -11147,8 +11353,7 @@ async function readAgyUsage(opts) {
 		return null;
 	}
 }
-//#endregion
-//#region src/host/quota.ts
+// src/host/quota.ts
 /**
 * When the quota-summary endpoint transiently fails, per-model fallback
 * data carries a SINGLE window (sometimes the weekly one) and no weekly
@@ -11453,7 +11658,7 @@ async function readMacKeychainToken() {
 async function readWindowsCredentialToken() {
 	if (process.platform !== "win32") return null;
 	try {
-		const raw = readWindowsCredentialRaw("gemini:antigravity");
+		const raw = readWindowsCredentialRaw("gemini:antigravity", 0);
 		if (!raw) return null;
 		return parseGoKeyringPayload(raw);
 	} catch {
@@ -11461,13 +11666,13 @@ async function readWindowsCredentialToken() {
 	}
 }
 var QuotaService = class {
+	preferredEndpointIndex = 0;
+	/** accountId -> in-flight getValidAccessToken attempt (dedup). */
+	tokenRefreshInFlight = /* @__PURE__ */ new Map();
 	pool;
 	globalProxy;
 	agyVersion;
 	cliDeps;
-	preferredEndpointIndex = 0;
-	/** accountId -> in-flight getValidAccessToken attempt (dedup). */
-	tokenRefreshInFlight = /* @__PURE__ */ new Map();
 	/**
 	* @param globalProxy resolves the plugin-wide proxy URL; used when the
 	* account has no dedicated proxyUrl. Injected so tests stay network-free.
@@ -11627,10 +11832,7 @@ var QuotaService = class {
 				},
 				auth_method: typeof existing.auth_method === "string" ? existing.auth_method : "consumer"
 			};
-			writeFileSync(file, JSON.stringify(doc), {
-				encoding: "utf8",
-				mode: 384
-			});
+			writeFileAtomicSync(file, JSON.stringify(doc), 384);
 		} catch {}
 		if (process.platform === "win32" && (account.systemHome || !account.dir)) try {
 			const fresh = readFileSync(file, "utf8");
@@ -11968,11 +12170,17 @@ var QuotaService = class {
 					weeklyResetTime: resetTime,
 					updatedAt: now
 				};
-				else familyQuotas[fam] = pickFamilyQuota(account.quotas[fam], {
-					remainingFraction: remaining,
-					resetTime,
-					updatedAt: now
-				}, summaryGroups.length > 0);
+				else {
+					const picked = pickFamilyQuota(account.quotas[fam], {
+						remainingFraction: remaining,
+						resetTime,
+						updatedAt: now
+					}, summaryGroups.length > 0);
+					familyQuotas[fam] = picked === account.quotas[fam] ? {
+						...picked,
+						...picked.models ? { models: [...picked.models] } : {}
+					} : picked;
+				}
 			} else {
 				const familyQuota = familyQuotas[fam];
 				if (fam === "argon" && familyQuota.resetTime === void 0 || sameQuotaWindow(resetTime, familyQuota.weeklyResetTime) && !sameQuotaWindow(resetTime, familyQuota.resetTime)) {
@@ -12062,8 +12270,7 @@ var QuotaService = class {
 		await Promise.allSettled(accounts.map((acc) => this.refreshAccountQuota(acc, force)));
 	}
 };
-//#endregion
-//#region src/host/account-sync.ts
+// src/host/account-sync.ts
 function directStoreDir() {
 	return join(stateDir(), "direct");
 }
@@ -12086,10 +12293,7 @@ function writeDirectAccounts(data, dir = directStoreDir()) {
 			recursive: true,
 			mode: 448
 		});
-		writeFileSync(join(dir, "accounts.json"), JSON.stringify(data, null, 2), {
-			encoding: "utf8",
-			mode: 384
-		});
+		writeFileAtomicSync(join(dir, "accounts.json"), JSON.stringify(data, null, 2), 384);
 	} catch (err) {
 		console.error("[dsh-agy-link] failed to write direct accounts.json:", err);
 	}
@@ -12100,10 +12304,7 @@ function writeDirectAuth(record, dir = directStoreDir()) {
 			recursive: true,
 			mode: 448
 		});
-		writeFileSync(join(dir, "auth.json"), JSON.stringify(record, null, 2), {
-			encoding: "utf8",
-			mode: 384
-		});
+		writeFileAtomicSync(join(dir, "auth.json"), JSON.stringify(record, null, 2), 384);
 	} catch (err) {
 		console.error("[dsh-agy-link] failed to write direct auth.json:", err);
 	}
@@ -12130,10 +12331,7 @@ function writeTokenFile(accountDir, refreshToken) {
 			},
 			auth_method: "consumer"
 		};
-		writeFileSync(tokenFile, JSON.stringify(doc, null, 2), {
-			encoding: "utf8",
-			mode: 384
-		});
+		writeFileAtomicSync(tokenFile, JSON.stringify(doc, null, 2), 384);
 	} catch (err) {
 		console.error("[dsh-agy-link] failed to write token file in account dir:", err);
 	}
@@ -12241,13 +12439,16 @@ function removeAccountUnified(pool, accountId, directDir = directStoreDir()) {
 				projectId: next.projectId || "antigravity",
 				email: next.email
 			}, directDir);
+			else try {
+				const authFile = join(directDir, "auth.json");
+				if (existsSync(authFile)) unlinkSync(authFile);
+			} catch {}
 		}
 		writeDirectAccounts(directData, directDir);
 	}
 	return ok;
 }
-//#endregion
-//#region src/host/warmup.ts
+// src/host/warmup.ts
 /** Canonical model route resolution for upstream Google Cloud Code PA endpoints. */
 function toCanonicalWarmupModel(model) {
 	const clean = model.trim().toLowerCase();
@@ -12336,10 +12537,9 @@ var WarmupHistoryStore = class {
 	save() {
 		try {
 			this.pruneOldEntries();
+			mkdirSync(dirname(this.filePath), { recursive: true });
 			const obj = Object.fromEntries(this.history.entries());
-			const tmp = `${this.filePath}.${process.pid}.tmp`;
-			writeFileSync(tmp, JSON.stringify(obj, null, 2), "utf8");
-			renameSync(tmp, this.filePath);
+			writeFileAtomicSync(this.filePath, JSON.stringify(obj, null, 2));
 		} catch {}
 	}
 	checkCooldown(key, cooldownMs, now = Date.now()) {
@@ -12349,6 +12549,7 @@ var WarmupHistoryStore = class {
 		return now - last < cooldownMs;
 	}
 	record(key, now = Date.now()) {
+		this.load();
 		this.history.set(key, now);
 		this.save();
 	}
@@ -12362,13 +12563,13 @@ var WarmupHistoryStore = class {
 	}
 };
 var WarmupService = class {
+	history;
 	pool;
 	quota;
 	globalProxy;
 	agyVersion;
 	config;
 	log;
-	history;
 	constructor(pool, quota, globalProxy = () => "", agyVersion = () => null, config = () => ({}), log = () => void 0, historyStore) {
 		this.pool = pool;
 		this.quota = quota;
@@ -12708,7 +12909,12 @@ function readJsonBody(req, opts = {}) {
 		const chunks = [];
 		let size = 0;
 		let tooLarge = false;
-		const done = (result) => resolve(result);
+		let settled = false;
+		const done = (result) => {
+			if (settled) return;
+			settled = true;
+			resolve(result);
+		};
 		emitter.on?.("data", (chunk) => {
 			const buf = chunk ?? Buffer.alloc(0);
 			size += buf.length;
@@ -12750,10 +12956,19 @@ function readJsonBody(req, opts = {}) {
 			tooLarge: false,
 			invalid: true
 		}));
+		emitter.on?.("aborted", () => done({
+			value: {},
+			tooLarge: false,
+			invalid: true
+		}));
+		emitter.on?.("close", () => done({
+			value: {},
+			tooLarge: false,
+			invalid: true
+		}));
 	});
 }
-//#endregion
-//#region src/host/mcp-bridge.ts
+// src/host/mcp-bridge.ts
 const MCP_SERVER_KEY = "dsh-tools";
 /**
 * Tools that must NEVER be exposed to an external MCP client. These are
@@ -12961,7 +13176,10 @@ function startMcpBridge(opts) {
 				token,
 				url: "http://127.0.0.1:" + port,
 				port,
-				close: () => new Promise((done) => server.close(() => done()))
+				close: () => new Promise((done) => {
+					server.closeAllConnections?.();
+					server.close(() => done());
+				})
 			});
 		});
 	});
@@ -13081,8 +13299,7 @@ function writeMcpConfig(file, bridge) {
 		} catch {}
 	};
 }
-//#endregion
-//#region src/host/media-route.ts
+// src/host/media-route.ts
 const MIME_MAP = {
 	".png": "image/png",
 	".jpg": "image/jpeg",
@@ -13115,7 +13332,7 @@ function resolveLocalMediaPath(rawPath, workspaceRoot) {
 	if (!rawPath || typeof rawPath !== "string") return null;
 	let p = rawPath.trim();
 	if (p.startsWith("file:///")) {
-		const decoded = safeDecodeUri(p.slice(8));
+		const decoded = safeDecodeUri(p.slice(7));
 		if (decoded === null) return null;
 		p = decoded;
 		if (IS_WIN && !/^[A-Za-z]:/.test(p) && /^\/[A-Za-z]:/.test(p)) p = p.slice(1);
@@ -13261,8 +13478,7 @@ function handleAssetRequest(req, res, assetDir) {
 		res.end("asset read error: " + String(err));
 	}
 }
-//#endregion
-//#region src/index.ts
+// src/index.ts
 const name = "dsh-agy-link";
 const inject = ["llm", "commands"];
 function resolveAssetDir() {
@@ -13277,9 +13493,9 @@ function resolveAssetDir() {
 }
 /** Cross-session concurrency limiter (ADR-12). max() <= 0 means unlimited. */
 var Semaphore = class {
-	max;
 	active = 0;
 	queue = [];
+	max;
 	constructor(max) {
 		this.max = max;
 	}
@@ -13350,7 +13566,7 @@ function apply(ctx, entryConfig = {}) {
 			if (directFiber) return;
 			directRuntime = "starting";
 			try {
-				const { mountDirectBackend } = await import("./integrated-host-CJLSNbs8.js");
+				const { mountDirectBackend } = await import("./integrated-host-DpwpuPmH.js");
 				if (!directAlive || !getConfig().enabled || !getConfig().experimentalDirect) {
 					directRuntime = "disabled";
 					return;
@@ -14293,12 +14509,13 @@ function apply(ctx, entryConfig = {}) {
 					}
 					const body = await readBody(req);
 					const id = typeof body.id === "string" ? body.id : "";
-					if (pool.setPrimaryAccount(id)) {
+					const ok = pool.setPrimaryAccount(id);
+					if (ok) {
 						notifyPicker();
 						catalog.forceRefreshAndNotify(id).catch(() => void 0);
 					}
-					sendJson(res, 200, {
-						ok: true,
+					sendJson(res, ok ? 200 : 400, {
+						ok,
 						pool: pool.getPoolData()
 					});
 				})();
@@ -14454,13 +14671,14 @@ function apply(ctx, entryConfig = {}) {
 					}
 					const body = await readBody(req);
 					const ids = Array.isArray(body.ids) ? body.ids.filter((x) => typeof x === "string") : [];
-					if (pool.reorderAccounts(ids)) {
+					const ok = pool.reorderAccounts(ids);
+					if (ok) {
 						const activeId = pool.getActiveAccountId("google");
 						notifyPicker();
 						if (activeId) catalog.forceRefreshAndNotify(activeId).catch(() => void 0);
 					}
-					sendJson(res, 200, {
-						ok: true,
+					sendJson(res, ok ? 200 : 400, {
+						ok,
 						pool: pool.getPoolData()
 					});
 				})();
@@ -14715,7 +14933,11 @@ function apply(ctx, entryConfig = {}) {
 		const webServer = sub.get("webServer");
 		if (!webServer) return;
 		webServerPort.current = webServer.port;
-		return registerRoutes(webServer);
+		const disposeRoutes = registerRoutes(webServer);
+		return () => {
+			webServerPort.current = void 0;
+			if (typeof disposeRoutes === "function") disposeRoutes();
+		};
 	});
 	const mediaDir = () => {
 		const cfg = getConfig();
@@ -14820,13 +15042,18 @@ function apply(ctx, entryConfig = {}) {
 			bridgeDisposed = true;
 			auth.dispose();
 			poolAuth.cancel();
-			if (askToolDispose.current !== null) askToolDispose.current();
-			if (mirrorToolDispose.current !== null) mirrorToolDispose.current();
+			if (askToolDispose.current !== null) {
+				askToolDispose.current();
+				askToolDispose.current = null;
+			}
+			if (mirrorToolDispose.current !== null) {
+				mirrorToolDispose.current();
+				mirrorToolDispose.current = null;
+			}
 			for (const undo of bridgeState.restores) undo();
 			bridgeState.bridge?.close();
 			adapter.disposeWarmRuns();
 		};
 	});
 }
-//#endregion
 export { apply, inject, name };
